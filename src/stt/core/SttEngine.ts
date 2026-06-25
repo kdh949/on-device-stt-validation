@@ -1,0 +1,83 @@
+export type SttEngineId =
+  | 'chrome-web-speech'
+  | 'sherpa-onnx-wasm'
+  | 'whisper-local';
+
+export type SttEngineStatus =
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'listening'
+  | 'stopped'
+  | 'error';
+
+export type SttEngineInitOptions = {
+  language: string;
+  phrases?: string[];
+};
+
+export type SttResult = {
+  engineId: SttEngineId;
+  text: string;
+  isFinal: boolean;
+  confidence?: number;
+  speechStartedAt?: number;
+  speechEndedAt?: number;
+  emittedAt: number;
+  latencyMs?: number;
+};
+
+export type SttBenchmarkLog = {
+  engineId: SttEngineId;
+  language: string;
+  phraseSetId: string;
+  inputText?: string;
+  transcript: string;
+  isFinal: boolean;
+  initialLoadMs?: number;
+  warmStartMs?: number;
+  firstPartialLatencyMs?: number;
+  finalLatencyMs?: number;
+  endToEndLatencyMs?: number;
+  modelSizeMB?: number;
+  memoryUsageMB?: number;
+  errorCount?: number;
+  createdAt: string;
+};
+
+export type LatencyMetrics = {
+  initialLoadMs?: number;
+  warmStartMs?: number;
+  firstPartialLatencyMs?: number;
+  finalLatencyMs?: number;
+  endToEndLatencyMs?: number;
+  modelSizeMB?: number;
+  memoryUsageMB?: number;
+  errorCount: number;
+};
+
+export type SttEngineMeta = {
+  id: SttEngineId;
+  label: string;
+  description: string;
+  isAvailable: boolean;
+  limitation?: string;
+};
+
+export interface SttEngine {
+  id: SttEngineId;
+
+  init(options: SttEngineInitOptions): Promise<void>;
+
+  start(): Promise<void>;
+
+  stop(): Promise<void>;
+
+  dispose(): Promise<void>;
+
+  onResult(callback: (result: SttResult) => void): void;
+
+  onStatusChange(callback: (status: SttEngineStatus) => void): void;
+
+  onError(callback: (error: Error) => void): void;
+}
