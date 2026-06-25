@@ -1,4 +1,5 @@
 import type { SttBenchmarkLog } from '../core';
+import { ExportActions } from './ExportActions';
 
 type BenchmarkTableProps = {
   logs: SttBenchmarkLog[];
@@ -11,7 +12,10 @@ export function BenchmarkTable({ logs }: BenchmarkTableProps) {
     <section className="panel benchmark-panel" aria-labelledby="benchmark-title">
       <div className="panel-heading">
         <h2 id="benchmark-title">Benchmark Table</h2>
-        <span>{logs.length} runs</span>
+        <div className="benchmark-heading-actions">
+          <span>{logs.length} runs</span>
+          <ExportActions logs={logs} />
+        </div>
       </div>
 
       <div className="table-scroll">

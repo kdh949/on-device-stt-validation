@@ -201,6 +201,23 @@ input {
   font-weight: 700;
 }
 
+.benchmark-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.export-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.export-actions button {
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
 .status-pill {
   display: inline-flex;
   min-width: 82px;
@@ -361,6 +378,11 @@ th {
 
   .button-row button {
     flex: 1 1 150px;
+  }
+
+  .benchmark-heading-actions {
+    align-items: flex-end;
+    flex-direction: column;
   }
 }
 

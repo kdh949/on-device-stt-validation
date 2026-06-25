@@ -14,7 +14,7 @@
 - [x] STT 공통 타입과 컨트롤러 구현
 - [x] STT 비교 데모 화면 구현
 - [x] Chrome Web Speech 엔진 구현
-- [ ] STT 벤치마크 결과 JSON/CSV 내보내기 구현
+- [x] STT 벤치마크 결과 JSON/CSV 내보내기 구현
 - [ ] Sherpa/Whisper 로컬 STT 엔진 확장 구조 구현
 
 ## 완료 기록
@@ -26,3 +26,4 @@
 | 공통 코어 | `feat: STT 공통 제어 구조 구현` | `npm run build` 통과 |
 | 데모 화면 | `feat: STT 비교 데모 화면 구현` | `npm run build` 통과 |
 | Chrome 엔진 | `feat: Chrome Web Speech 엔진 구현` | `npm run build` 통과 |
+| 결과 내보내기 | `feat: STT 벤치마크 결과 내보내기 구현` | `npm run build` 통과 |

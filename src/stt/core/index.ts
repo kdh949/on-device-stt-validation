@@ -1,4 +1,10 @@
 export { BenchmarkLogger } from './BenchmarkLogger';
+export {
+  benchmarkLogsToCsv,
+  benchmarkLogsToJson,
+  createBenchmarkFilename,
+  downloadTextFile,
+} from './BenchmarkExporter';
 export { LatencyMeter } from './LatencyMeter';
 export { SttController } from './SttController';
 export { TranscriptStore } from './TranscriptStore';
