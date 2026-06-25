@@ -1,6 +1,7 @@
 import type {
   LatencyMetrics,
   SttBenchmarkLog,
+  SttEngineCapabilities,
   SttEngineId,
   SttEngineStatus,
   TranscriptSnapshot,
@@ -20,10 +21,13 @@ type SttDemoPageProps = {
   metrics: LatencyMetrics;
   logs: SttBenchmarkLog[];
   errorMessage?: string;
+  capabilities: SttEngineCapabilities;
   controlsDisabled?: boolean;
+  canInstallLanguagePack?: boolean;
   onEngineChange: (engineId: SttEngineId) => void;
   onLanguageChange: (language: string) => void;
   onLoad: () => void;
+  onInstallLanguagePack: () => void;
   onStart: () => void;
   onStop: () => void;
   onReset: () => void;
@@ -38,10 +42,13 @@ export function SttDemoPage({
   metrics,
   logs,
   errorMessage,
+  capabilities,
   controlsDisabled = false,
+  canInstallLanguagePack = false,
   onEngineChange,
   onLanguageChange,
   onLoad,
+  onInstallLanguagePack,
   onStart,
   onStop,
   onReset,
@@ -66,8 +73,10 @@ export function SttDemoPage({
           status={status}
           isLoaded={isLoaded}
           controlsDisabled={controlsDisabled}
+          canInstallLanguagePack={canInstallLanguagePack}
           onLanguageChange={onLanguageChange}
           onLoad={onLoad}
+          onInstallLanguagePack={onInstallLanguagePack}
           onStart={onStart}
           onStop={onStop}
           onReset={onReset}
@@ -77,6 +86,7 @@ export function SttDemoPage({
           <LatencyPanel
             status={status}
             errorMessage={errorMessage}
+            capabilities={capabilities}
             metrics={metrics}
           />
           <TranscriptPanel transcript={transcript} />

@@ -36,7 +36,12 @@ UI, 상태 관리, latency 측정, 로그 저장, 결과 비교 로직은 공통
 ### Chrome Web Speech API
 
 - `SpeechRecognition` 또는 `webkitSpeechRecognition`을 사용한다.
-- 가능한 경우 `processLocally = true`를 설정한다.
+- `available({ langs: [language], processLocally: true, quality: 'dictation' })`를 먼저 실행한다.
+- `quality: 'command'`도 추가로 확인해 화면에 기록한다.
+- dictation 상태가 `available`이면 `processLocally = true`로 바로 측정한다.
+- dictation 상태가 `downloadable`이면 자동 설치하지 않고 언어팩 설치 버튼을 표시한다.
+- 설치 성공 후 dictation/command 가용성을 다시 확인한다.
+- dictation 상태가 `unavailable`이면 `현재 환경에서 <language> 온디바이스 미지원`으로 기록한다.
 - `interimResults = true`로 중간 결과를 표시한다.
 - `continuous = true`로 연속 인식 테스트를 지원한다.
 - 지원 브라우저가 아니거나 로컬 처리 API가 없으면 화면에 제한 사항을 표시한다.

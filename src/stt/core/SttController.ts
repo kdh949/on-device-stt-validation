@@ -4,6 +4,7 @@ import type {
   LatencyMetrics,
   SttBenchmarkLog,
   SttEngine,
+  SttEngineCapabilities,
   SttEngineId,
   SttEngineStatus,
   SttResult,
@@ -20,6 +21,7 @@ export type SttControllerSnapshot = {
   metrics: LatencyMetrics;
   logs: SttBenchmarkLog[];
   isLoaded: boolean;
+  capabilities: SttEngineCapabilities;
 };
 
 export type SttControllerOptions = {
@@ -45,6 +47,8 @@ export class SttController {
   private errorMessage?: string;
 
   private isLoaded = false;
+
+  private capabilities: SttEngineCapabilities = {};
 
   private readonly transcriptStore = new TranscriptStore();
 
@@ -73,6 +77,7 @@ export class SttController {
       metrics: this.latencyMeter.snapshot(),
       logs: this.benchmarkLogger.snapshot(),
       isLoaded: this.isLoaded,
+      capabilities: this.capabilities,
     };
   }
 
@@ -98,6 +103,7 @@ export class SttController {
     this.errorMessage = undefined;
     this.transcriptStore.reset();
     this.latencyMeter.resetAll();
+    this.capabilities = engine.getCapabilities?.() ?? {};
     this.notify();
   }
 
@@ -123,6 +129,7 @@ export class SttController {
         language: this.language,
         phrases: this.phrases,
       });
+      this.capabilities = this.engine.getCapabilities?.() ?? this.capabilities;
       this.latencyMeter.markInitialLoadEnd();
       this.isLoaded = true;
       this.setStatus('ready');
@@ -163,6 +170,30 @@ export class SttController {
     }
   }
 
+  async installLanguagePack() {
+    if (!this.engine.installLanguagePack) {
+      this.handleError(new Error('선택한 엔진은 언어팩 설치를 지원하지 않습니다.'));
+      return;
+    }
+
+    this.errorMessage = undefined;
+    this.setStatus('loading');
+    this.latencyMeter.markInitialLoadStart();
+
+    try {
+      await this.engine.installLanguagePack({
+        language: this.language,
+        phrases: this.phrases,
+      });
+      this.capabilities = this.engine.getCapabilities?.() ?? this.capabilities;
+      this.latencyMeter.markInitialLoadEnd();
+      this.isLoaded = true;
+      this.setStatus('ready');
+    } catch (error) {
+      this.handleError(error);
+    }
+  }
+
   reset() {
     this.errorMessage = undefined;
     this.transcriptStore.reset();
@@ -183,6 +214,11 @@ export class SttController {
     });
     engine.onResult((result) => this.handleResult(result));
     engine.onError((error) => this.handleError(error));
+    engine.onCapabilitiesChange?.((capabilities) => {
+      this.capabilities = capabilities;
+      this.notify();
+    });
+    this.capabilities = engine.getCapabilities?.() ?? {};
   }
 
   private handleResult(result: SttResult) {
@@ -209,6 +245,7 @@ export class SttController {
     const normalizedError = error instanceof Error ? error : new Error(String(error));
 
     this.errorMessage = normalizedError.message;
+    this.capabilities = this.engine.getCapabilities?.() ?? this.capabilities;
     this.latencyMeter.recordError();
     this.setStatus('error');
   }

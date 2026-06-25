@@ -17,6 +17,7 @@
 - [x] STT 벤치마크 결과 JSON/CSV 내보내기 구현
 - [x] Sherpa/Whisper 로컬 STT 엔진 확장 구조 구현
 - [x] Whisper local 한국어/영어 인식 엔진 구현
+- [x] Web Speech API 언어팩 가용성 확인과 설치 흐름 구현
 
 ## 완료 기록
 
@@ -30,3 +31,4 @@
 | 결과 내보내기 | `feat: STT 벤치마크 결과 내보내기 구현` | `npm run build` 통과 |
 | 로컬 엔진 확장 | `feat: 로컬 STT 엔진 확장 구조 구현` | `npm run build` 통과 |
 | Whisper 다국어 인식 | `feat: Whisper 로컬 다국어 STT 엔진 구현` | `npm run build` 통과 |
+| Web Speech 언어팩 흐름 | `feat: Web Speech 언어팩 설치 흐름 구현` | `npm run build` 통과 |

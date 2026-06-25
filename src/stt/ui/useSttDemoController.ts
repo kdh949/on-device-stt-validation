@@ -36,6 +36,7 @@ const createEmptySnapshot = (
   },
   logs: [],
   isLoaded: false,
+  capabilities: {},
 });
 
 const createController = (engineId: SttEngineId, language: string) => {
@@ -111,6 +112,9 @@ export function useSttDemoController({
   return {
     snapshot,
     controlsDisabled: !isRunnableSttEngine(selectedEngineId),
+    canInstallLanguagePack:
+      snapshot.engineId === 'chrome-web-speech' &&
+      Boolean(snapshot.capabilities.onDevice?.canInstall),
     actions: {
       load: () => {
         void controllerRef.current?.load();
@@ -123,6 +127,9 @@ export function useSttDemoController({
       },
       reset: () => {
         controllerRef.current?.reset();
+      },
+      installLanguagePack: () => {
+        void controllerRef.current?.installLanguagePack();
       },
     },
   };

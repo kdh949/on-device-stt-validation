@@ -5,8 +5,10 @@ type ControlBarProps = {
   status: SttEngineStatus;
   isLoaded: boolean;
   controlsDisabled?: boolean;
+  canInstallLanguagePack?: boolean;
   onLanguageChange: (language: string) => void;
   onLoad: () => void;
+  onInstallLanguagePack: () => void;
   onStart: () => void;
   onStop: () => void;
   onReset: () => void;
@@ -17,8 +19,10 @@ export function ControlBar({
   status,
   isLoaded,
   controlsDisabled = false,
+  canInstallLanguagePack = false,
   onLanguageChange,
   onLoad,
+  onInstallLanguagePack,
   onStart,
   onStop,
   onReset,
@@ -45,6 +49,15 @@ export function ControlBar({
         >
           모델/언어팩 로드
         </button>
+        {canInstallLanguagePack ? (
+          <button
+            type="button"
+            onClick={onInstallLanguagePack}
+            disabled={controlsDisabled || isBusy || isListening}
+          >
+            언어팩 설치
+          </button>
+        ) : null}
         <button
           type="button"
           className="primary-button"

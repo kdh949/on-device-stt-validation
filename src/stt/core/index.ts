@@ -12,10 +12,13 @@ export type {
   LatencyMetrics,
   SttBenchmarkLog,
   SttEngine,
+  SttEngineCapabilities,
   SttEngineId,
   SttEngineInitOptions,
   SttEngineMeta,
+  SttOnDeviceAvailability,
   SttProcessingMode,
+  SttRecognitionQuality,
   SttEngineStatus,
   SttResult,
 } from './SttEngine';

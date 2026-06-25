@@ -6,9 +6,9 @@ import { useSttDemoController } from './stt/ui/useSttDemoController';
 
 export function App() {
   const [selectedEngineId, setSelectedEngineId] =
-    useState<SttEngineId>('whisper-local');
+    useState<SttEngineId>('chrome-web-speech');
   const [language, setLanguage] = useState('ko-KR');
-  const { snapshot, controlsDisabled, actions } = useSttDemoController({
+  const { snapshot, controlsDisabled, canInstallLanguagePack, actions } = useSttDemoController({
     selectedEngineId,
     language,
   });
@@ -23,10 +23,13 @@ export function App() {
       metrics={snapshot.metrics}
       logs={snapshot.logs}
       errorMessage={snapshot.errorMessage}
+      capabilities={snapshot.capabilities}
       controlsDisabled={controlsDisabled}
+      canInstallLanguagePack={canInstallLanguagePack}
       onEngineChange={setSelectedEngineId}
       onLanguageChange={setLanguage}
       onLoad={actions.load}
+      onInstallLanguagePack={actions.installLanguagePack}
       onStart={actions.start}
       onStop={actions.stop}
       onReset={actions.reset}

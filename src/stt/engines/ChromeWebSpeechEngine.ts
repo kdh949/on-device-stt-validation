@@ -1,7 +1,10 @@
 import type {
   SttEngine,
+  SttEngineCapabilities,
   SttEngineId,
   SttEngineInitOptions,
+  SttOnDeviceAvailability,
+  SttRecognitionQuality,
   SttEngineStatus,
   SttResult,
 } from '../core';
@@ -12,7 +15,7 @@ type SpeechRecognitionAvailability =
   | 'downloading'
   | 'unavailable';
 
-type SpeechRecognitionQuality = 'command' | 'dictation' | 'conversation';
+type SpeechRecognitionQuality = SttRecognitionQuality | 'conversation';
 
 type SpeechRecognitionPackOptions = {
   langs: string[];
@@ -97,6 +100,43 @@ const normalizeErrorMessage = (event: BrowserSpeechRecognitionErrorEvent) => {
   return `Chrome Web Speech 오류: ${reason}`;
 };
 
+const createPackOptions = (
+  language: string,
+  quality: SttRecognitionQuality,
+): SpeechRecognitionPackOptions => ({
+  langs: [language],
+  processLocally: true,
+  quality,
+});
+
+const createAvailabilityMessage = (
+  language: string,
+  dictation: SttOnDeviceAvailability,
+  command: SttOnDeviceAvailability,
+) => {
+  if (dictation === 'available') {
+    return `${language} 온디바이스 dictation 언어팩을 사용할 수 있습니다.`;
+  }
+
+  if (dictation === 'downloadable') {
+    return `${language} 온디바이스 dictation 언어팩을 설치할 수 있습니다.`;
+  }
+
+  if (dictation === 'downloading') {
+    return `${language} 온디바이스 dictation 언어팩이 다운로드 중입니다.`;
+  }
+
+  if (dictation === 'unavailable') {
+    return `현재 환경에서 ${language} 온디바이스 미지원`;
+  }
+
+  if (dictation === 'unsupported') {
+    return '현재 브라우저는 SpeechRecognition.available() 기반 온디바이스 확인을 지원하지 않습니다.';
+  }
+
+  return `${language} 온디바이스 dictation 상태를 확인할 수 없습니다. command 상태: ${command}`;
+};
+
 export class ChromeWebSpeechEngine implements SttEngine {
   readonly id: SttEngineId = 'chrome-web-speech';
 
@@ -116,11 +156,15 @@ export class ChromeWebSpeechEngine implements SttEngine {
 
   private startReject?: (error: Error) => void;
 
+  private capabilities: SttEngineCapabilities = {};
+
   private readonly resultCallbacks = new Set<(result: SttResult) => void>();
 
   private readonly statusCallbacks = new Set<(status: SttEngineStatus) => void>();
 
   private readonly errorCallbacks = new Set<(error: Error) => void>();
+
+  private readonly capabilityCallbacks = new Set<(capabilities: SttEngineCapabilities) => void>();
 
   async init({ language, phrases = [] }: SttEngineInitOptions) {
     this.language = language;
@@ -133,7 +177,19 @@ export class ChromeWebSpeechEngine implements SttEngine {
       throw createUnsupportedError();
     }
 
-    await this.ensureLocalLanguagePack(RecognitionConstructor, language);
+    const availability = await this.checkLocalAvailability(RecognitionConstructor, language);
+
+    if (availability.dictation === 'downloadable') {
+      throw new Error(`${language} 온디바이스 dictation 언어팩 설치가 필요합니다.`);
+    }
+
+    if (availability.dictation === 'downloading') {
+      throw new Error(`${language} 온디바이스 dictation 언어팩이 다운로드 중입니다. 잠시 후 다시 확인해 주세요.`);
+    }
+
+    if (availability.dictation !== 'available') {
+      throw new Error(createAvailabilityMessage(language, availability.dictation, availability.command));
+    }
 
     this.recognition = this.createRecognition(RecognitionConstructor);
     this.emitStatus('ready');
@@ -187,38 +243,104 @@ export class ChromeWebSpeechEngine implements SttEngine {
     this.errorCallbacks.add(callback);
   }
 
-  private async ensureLocalLanguagePack(
-    RecognitionConstructor: BrowserSpeechRecognitionConstructor,
-    language: string,
-  ) {
-    if (!RecognitionConstructor.available) {
+  getCapabilities(): SttEngineCapabilities {
+    return this.capabilities;
+  }
+
+  onCapabilitiesChange(callback: (capabilities: SttEngineCapabilities) => void): void {
+    this.capabilityCallbacks.add(callback);
+  }
+
+  async installLanguagePack({ language, phrases = [] }: SttEngineInitOptions): Promise<void> {
+    this.language = language;
+    this.phrases = phrases;
+    this.emitStatus('loading');
+
+    const RecognitionConstructor = getSpeechRecognitionConstructor();
+
+    if (!RecognitionConstructor) {
+      throw createUnsupportedError();
+    }
+
+    const availability = await this.checkLocalAvailability(RecognitionConstructor, language);
+
+    if (availability.dictation === 'available') {
+      this.recognition = this.createRecognition(RecognitionConstructor);
+      this.emitStatus('ready');
       return;
     }
 
-    const packOptions: SpeechRecognitionPackOptions = {
-      langs: [language],
-      processLocally: true,
-      quality: 'dictation',
-    };
-    const availability = await RecognitionConstructor.available(packOptions);
-
-    if (availability === 'available') {
-      return;
-    }
-
-    if (availability === 'unavailable') {
-      throw new Error(`${language} 온디바이스 음성 인식 언어팩을 사용할 수 없습니다.`);
+    if (availability.dictation !== 'downloadable') {
+      throw new Error(createAvailabilityMessage(language, availability.dictation, availability.command));
     }
 
     if (!RecognitionConstructor.install) {
       throw new Error(`${language} 언어팩 설치 API를 사용할 수 없습니다.`);
     }
 
-    const installed = await RecognitionConstructor.install(packOptions);
+    const installed = await RecognitionConstructor.install(createPackOptions(language, 'dictation'));
 
     if (!installed) {
-      throw new Error(`${language} 온디바이스 음성 인식 언어팩 설치에 실패했습니다.`);
+      await this.checkLocalAvailability(RecognitionConstructor, language);
+      throw new Error(`${language} 온디바이스 dictation 언어팩 설치에 실패했습니다.`);
     }
+
+    const recheckedAvailability = await this.checkLocalAvailability(RecognitionConstructor, language);
+
+    if (recheckedAvailability.dictation !== 'available') {
+      throw new Error(
+        `${language} 언어팩 설치 후에도 dictation 상태가 ${recheckedAvailability.dictation}입니다.`,
+      );
+    }
+
+    this.recognition = this.createRecognition(RecognitionConstructor);
+    this.emitStatus('ready');
+  }
+
+  private async checkLocalAvailability(
+    RecognitionConstructor: BrowserSpeechRecognitionConstructor,
+    language: string,
+  ): Promise<{
+    dictation: SttOnDeviceAvailability;
+    command: SttOnDeviceAvailability;
+  }> {
+    if (!RecognitionConstructor.available) {
+      const availability = {
+        dictation: 'unsupported' as const,
+        command: 'unsupported' as const,
+      };
+
+      this.setCapabilities(language, availability.dictation, availability.command);
+      return availability;
+    }
+
+    const [dictation, command] = await Promise.all([
+      RecognitionConstructor.available(createPackOptions(language, 'dictation')),
+      RecognitionConstructor.available(createPackOptions(language, 'command')),
+    ]);
+
+    this.setCapabilities(language, dictation, command);
+
+    return { dictation, command };
+  }
+
+  private setCapabilities(
+    language: string,
+    dictation: SttOnDeviceAvailability,
+    command: SttOnDeviceAvailability,
+  ) {
+    this.capabilities = {
+      onDevice: {
+        language,
+        dictation,
+        command,
+        canInstall: dictation === 'downloadable',
+        installQuality: dictation === 'downloadable' ? 'dictation' : undefined,
+        message: createAvailabilityMessage(language, dictation, command),
+        checkedAt: new Date().toISOString(),
+      },
+    };
+    this.emitCapabilities(this.capabilities);
   }
 
   private createRecognition(
@@ -295,6 +417,7 @@ export class ChromeWebSpeechEngine implements SttEngine {
         engineId: this.id,
         text,
         isFinal: result.isFinal,
+        processingMode: 'local',
         confidence: alternative?.confidence,
         speechStartedAt: this.speechStartedAt ?? this.startedAt,
         speechEndedAt: result.isFinal ? this.speechEndedAt : undefined,
@@ -322,5 +445,9 @@ export class ChromeWebSpeechEngine implements SttEngine {
 
   private emitError(error: Error) {
     this.errorCallbacks.forEach((callback) => callback(error));
+  }
+
+  private emitCapabilities(capabilities: SttEngineCapabilities) {
+    this.capabilityCallbacks.forEach((callback) => callback(capabilities));
   }
 }

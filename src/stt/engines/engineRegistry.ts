@@ -7,9 +7,9 @@ export const sttEngineCatalog: SttEngineMeta[] = [
   {
     id: 'chrome-web-speech',
     label: 'Chrome Web Speech API',
-    description: '브라우저 내장 SpeechRecognition 기반 실시간 인식',
+    description: 'SpeechRecognition processLocally 기반 온디바이스 언어팩 검증',
     isAvailable: true,
-    limitation: 'Chrome 온디바이스 언어팩에 의존하므로 ko-KR이 없으면 실패합니다.',
+    limitation: 'dictation/command 품질별 언어팩 가용성을 확인한 뒤 available 상태에서만 측정합니다.',
   },
   {
     id: 'sherpa-onnx-wasm',

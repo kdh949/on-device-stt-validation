@@ -16,6 +16,28 @@ export type SttEngineInitOptions = {
   phrases?: string[];
 };
 
+export type SttRecognitionQuality = 'command' | 'dictation';
+
+export type SttOnDeviceAvailability =
+  | 'available'
+  | 'downloadable'
+  | 'downloading'
+  | 'unavailable'
+  | 'unsupported'
+  | 'unknown';
+
+export type SttEngineCapabilities = {
+  onDevice?: {
+    language: string;
+    dictation: SttOnDeviceAvailability;
+    command: SttOnDeviceAvailability;
+    canInstall: boolean;
+    installQuality?: SttRecognitionQuality;
+    message: string;
+    checkedAt: string;
+  };
+};
+
 export type SttProcessingMode = 'local' | 'browser-default';
 
 export type SttResult = {
@@ -84,4 +106,10 @@ export interface SttEngine {
   onStatusChange(callback: (status: SttEngineStatus) => void): void;
 
   onError(callback: (error: Error) => void): void;
+
+  getCapabilities?(): SttEngineCapabilities;
+
+  onCapabilitiesChange?(callback: (capabilities: SttEngineCapabilities) => void): void;
+
+  installLanguagePack?(options: SttEngineInitOptions): Promise<void>;
 }
