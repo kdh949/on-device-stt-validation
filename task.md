@@ -10,7 +10,7 @@
 ## Tasks
 
 - [x] `dev` 브랜치 생성 및 요구사항/작업 목록 문서 작성
-- [ ] Vite React TypeScript 앱 기반 구현
+- [x] Vite React TypeScript 앱 기반 구현
 - [ ] STT 공통 타입과 컨트롤러 구현
 - [ ] STT 비교 데모 화면 구현
 - [ ] Chrome Web Speech 엔진 구현
@@ -22,3 +22,4 @@
 | Task | 커밋 메시지 | 검증 |
 | --- | --- | --- |
 | 문서 작성 | `docs: 온디바이스 STT 요구사항과 작업 목록을 정리` | 문서 파일 작성 확인 |
+| 앱 기반 | `feat: STT 비교 데모 앱 기반 구현` | `npm run build` 통과 |
