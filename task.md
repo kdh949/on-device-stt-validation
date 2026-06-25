@@ -12,7 +12,7 @@
 - [x] `dev` 브랜치 생성 및 요구사항/작업 목록 문서 작성
 - [x] Vite React TypeScript 앱 기반 구현
 - [x] STT 공통 타입과 컨트롤러 구현
-- [ ] STT 비교 데모 화면 구현
+- [x] STT 비교 데모 화면 구현
 - [ ] Chrome Web Speech 엔진 구현
 - [ ] STT 벤치마크 결과 JSON/CSV 내보내기 구현
 - [ ] Sherpa/Whisper 로컬 STT 엔진 확장 구조 구현
@@ -24,3 +24,4 @@
 | 문서 작성 | `docs: 온디바이스 STT 요구사항과 작업 목록을 정리` | 문서 파일 작성 확인 |
 | 앱 기반 | `feat: STT 비교 데모 앱 기반 구현` | `npm run build` 통과 |
 | 공통 코어 | `feat: STT 공통 제어 구조 구현` | `npm run build` 통과 |
+| 데모 화면 | `feat: STT 비교 데모 화면 구현` | `npm run build` 통과 |
