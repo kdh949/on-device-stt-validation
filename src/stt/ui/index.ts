@@ -1,6 +1,6 @@
 export { BenchmarkTable } from './BenchmarkTable';
 export { ControlBar } from './ControlBar';
-export { EngineSelector, engineOptions } from './EngineSelector';
+export { EngineSelector } from './EngineSelector';
 export { ExportActions } from './ExportActions';
 export { LatencyPanel } from './LatencyPanel';
 export { SttDemoPage } from './SttDemoPage';

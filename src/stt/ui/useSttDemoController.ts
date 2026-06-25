@@ -4,7 +4,7 @@ import {
   type SttControllerSnapshot,
   type SttEngineId,
 } from '../core';
-import { ChromeWebSpeechEngine } from '../engines';
+import { createSttEngine, getSttEngineMeta, isRunnableSttEngine } from '../engines';
 
 const orbitPhrases = [
   'Orbit',
@@ -39,12 +39,12 @@ const createEmptySnapshot = (
 });
 
 const createController = (engineId: SttEngineId, language: string) => {
-  if (engineId !== 'chrome-web-speech') {
+  if (!isRunnableSttEngine(engineId)) {
     return undefined;
   }
 
   return new SttController({
-    engine: new ChromeWebSpeechEngine(),
+    engine: createSttEngine(engineId),
     language,
     phraseSetId: 'orbit-demo',
     phrases: orbitPhrases,
@@ -69,12 +69,14 @@ export function useSttDemoController({
     const controller = createController(selectedEngineId, language);
 
     if (!controller) {
+      const engineMeta = getSttEngineMeta(selectedEngineId);
+
       controllerRef.current = null;
       setSnapshot(
         createEmptySnapshot(
           selectedEngineId,
           language,
-          '선택한 엔진은 후속 작업에서 로컬 WASM 어댑터로 연결됩니다.',
+          engineMeta?.limitation ?? '선택한 엔진을 사용할 수 없습니다.',
         ),
       );
 
@@ -108,7 +110,7 @@ export function useSttDemoController({
 
   return {
     snapshot,
-    controlsDisabled: selectedEngineId !== 'chrome-web-speech',
+    controlsDisabled: !isRunnableSttEngine(selectedEngineId),
     actions: {
       load: () => {
         void controllerRef.current?.load();
