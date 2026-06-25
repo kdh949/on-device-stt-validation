@@ -1,40 +1,35 @@
 import { useState } from 'react';
 import './App.css';
-import type { LatencyMetrics, SttBenchmarkLog, SttEngineId } from './stt/core';
+import type { SttEngineId } from './stt/core';
 import { SttDemoPage } from './stt/ui/SttDemoPage';
-
-const emptyMetrics: LatencyMetrics = {
-  errorCount: 0,
-};
-
-const emptyLogs: SttBenchmarkLog[] = [];
+import { useSttDemoController } from './stt/ui/useSttDemoController';
 
 export function App() {
   const [selectedEngineId, setSelectedEngineId] =
     useState<SttEngineId>('chrome-web-speech');
   const [language, setLanguage] = useState('ko-KR');
+  const { snapshot, controlsDisabled, actions } = useSttDemoController({
+    selectedEngineId,
+    language,
+  });
 
   return (
     <SttDemoPage
       selectedEngineId={selectedEngineId}
       language={language}
-      status="idle"
-      isLoaded={false}
-      transcript={{
-        partialText: '',
-        finalText: '',
-        fullText: '',
-        finalSegments: [],
-      }}
-      metrics={emptyMetrics}
-      logs={emptyLogs}
-      controlsDisabled
+      status={snapshot.status}
+      isLoaded={snapshot.isLoaded}
+      transcript={snapshot.transcript}
+      metrics={snapshot.metrics}
+      logs={snapshot.logs}
+      errorMessage={snapshot.errorMessage}
+      controlsDisabled={controlsDisabled}
       onEngineChange={setSelectedEngineId}
       onLanguageChange={setLanguage}
-      onLoad={() => undefined}
-      onStart={() => undefined}
-      onStop={() => undefined}
-      onReset={() => undefined}
+      onLoad={actions.load}
+      onStart={actions.start}
+      onStop={actions.stop}
+      onReset={actions.reset}
     />
   );
 }

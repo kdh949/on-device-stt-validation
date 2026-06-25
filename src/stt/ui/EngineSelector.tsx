@@ -5,8 +5,8 @@ export const engineOptions: SttEngineMeta[] = [
     id: 'chrome-web-speech',
     label: 'Chrome Web Speech API',
     description: '브라우저 내장 SpeechRecognition 기반 실시간 인식',
-    isAvailable: false,
-    limitation: '다음 단계에서 Chrome 엔진이 연결됩니다.',
+    isAvailable: true,
+    limitation: 'Chrome의 실험적 on-device SpeechRecognition 지원 여부에 따라 동작이 달라집니다.',
   },
   {
     id: 'sherpa-onnx-wasm',

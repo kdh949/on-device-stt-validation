@@ -134,6 +134,10 @@ export class SttController {
   async start() {
     if (!this.isLoaded) {
       await this.load();
+
+      if (!this.isLoaded) {
+        return;
+      }
     }
 
     this.errorMessage = undefined;
