@@ -9,7 +9,7 @@ export const sttEngineCatalog: SttEngineMeta[] = [
     label: 'Chrome Web Speech API',
     description: '브라우저 내장 SpeechRecognition 기반 실시간 인식',
     isAvailable: true,
-    limitation: 'Chrome의 실험적 on-device SpeechRecognition 지원 여부에 따라 동작이 달라집니다.',
+    limitation: 'Chrome 온디바이스 언어팩에 의존하므로 ko-KR이 없으면 실패합니다.',
   },
   {
     id: 'sherpa-onnx-wasm',
@@ -21,9 +21,9 @@ export const sttEngineCatalog: SttEngineMeta[] = [
   {
     id: 'whisper-local',
     label: 'Whisper local',
-    description: 'whisper.cpp WASM 또는 ONNX Runtime Web 확장 대상',
-    isAvailable: false,
-    limitation: '모델 크기, chunking, VAD 전략 결정 후 활성화합니다.',
+    description: 'Transformers.js Whisper WASM 기반 한국어/영어 로컬 인식',
+    isAvailable: true,
+    limitation: '최초 실행 시 브라우저가 Whisper 모델 파일을 내려받은 뒤 로컬에서 추론합니다.',
   },
 ];
 

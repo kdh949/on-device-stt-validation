@@ -16,10 +16,13 @@ export type SttEngineInitOptions = {
   phrases?: string[];
 };
 
+export type SttProcessingMode = 'local' | 'browser-default';
+
 export type SttResult = {
   engineId: SttEngineId;
   text: string;
   isFinal: boolean;
+  processingMode?: SttProcessingMode;
   confidence?: number;
   speechStartedAt?: number;
   speechEndedAt?: number;
@@ -34,6 +37,7 @@ export type SttBenchmarkLog = {
   inputText?: string;
   transcript: string;
   isFinal: boolean;
+  processingMode?: SttProcessingMode;
   initialLoadMs?: number;
   warmStartMs?: number;
   firstPartialLatencyMs?: number;

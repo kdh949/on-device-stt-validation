@@ -52,6 +52,7 @@ UI, 상태 관리, latency 측정, 로그 저장, 결과 비교 로직은 공통
 - whisper.cpp WASM 또는 Whisper ONNX Runtime Web 방식으로 확장 가능한 어댑터 구조를 제공한다.
 - 실제 연동 시 모델 크기, chunking, VAD, overlap 전략을 엔진 내부에서 처리한다.
 - streaming 전용 모델이 아니므로 partial처럼 보이는 중간 결과는 엔진에서 공통 이벤트로 구성한다.
+- 한국어(`ko-KR`)와 영어(`en-US`)는 최소 지원 언어로 다룬다.
 
 ## 4. 공통 기능 요구사항
 
@@ -219,6 +220,7 @@ Benchmark table의 필수 컬럼은 다음과 같다.
 
 - 3개 엔진 중 하나를 선택할 수 있다.
 - 선택한 엔진으로 마이크 음성을 텍스트로 표시할 수 있다.
+- 한국어와 영어 발화를 온디바이스 또는 로컬 모델로 인식할 수 있다.
 - partial result와 final result를 구분해 표시할 수 있다.
 - latency를 화면에 표시할 수 있다.
 - 테스트 결과가 benchmark table에 누적된다.

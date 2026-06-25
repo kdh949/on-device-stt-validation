@@ -196,6 +196,7 @@ export class SttController {
         phraseSetId: this.phraseSetId,
         transcript: result.text,
         isFinal: result.isFinal,
+        processingMode: result.processingMode,
         ...this.latencyMeter.snapshot(),
         createdAt: new Date().toISOString(),
       });

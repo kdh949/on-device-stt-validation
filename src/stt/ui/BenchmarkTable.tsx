@@ -28,6 +28,7 @@ export function BenchmarkTable({ logs }: BenchmarkTableProps) {
               <th>Warm Start</th>
               <th>First Partial</th>
               <th>Final Latency</th>
+              <th>Mode</th>
               <th>Transcript</th>
               <th>Error</th>
             </tr>
@@ -35,7 +36,7 @@ export function BenchmarkTable({ logs }: BenchmarkTableProps) {
           <tbody>
             {logs.length === 0 ? (
               <tr>
-                <td colSpan={8} className="empty-cell">
+                <td colSpan={9} className="empty-cell">
                   아직 기록된 실행 결과가 없습니다.
                 </td>
               </tr>
@@ -48,6 +49,7 @@ export function BenchmarkTable({ logs }: BenchmarkTableProps) {
                   <td>{formatMs(log.warmStartMs)}</td>
                   <td>{formatMs(log.firstPartialLatencyMs)}</td>
                   <td>{formatMs(log.finalLatencyMs)}</td>
+                  <td>{log.processingMode ?? '-'}</td>
                   <td className="transcript-cell">{log.transcript}</td>
                   <td>{log.errorCount ? log.errorCount : '-'}</td>
                 </tr>

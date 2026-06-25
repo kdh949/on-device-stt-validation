@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.2.0",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "@vitejs/plugin-react": "latest",
@@ -16,6 +17,5 @@
     "react-dom": "latest",
     "typescript": "latest",
     "vite": "latest"
-  },
-  "devDependencies": {}
+  }
 }

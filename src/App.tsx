@@ -6,7 +6,7 @@ import { useSttDemoController } from './stt/ui/useSttDemoController';
 
 export function App() {
   const [selectedEngineId, setSelectedEngineId] =
-    useState<SttEngineId>('chrome-web-speech');
+    useState<SttEngineId>('whisper-local');
   const [language, setLanguage] = useState('ko-KR');
   const { snapshot, controlsDisabled, actions } = useSttDemoController({
     selectedEngineId,

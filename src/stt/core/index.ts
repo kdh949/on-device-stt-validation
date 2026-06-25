@@ -15,6 +15,7 @@ export type {
   SttEngineId,
   SttEngineInitOptions,
   SttEngineMeta,
+  SttProcessingMode,
   SttEngineStatus,
   SttResult,
 } from './SttEngine';
