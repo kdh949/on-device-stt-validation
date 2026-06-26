@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR recorder diagnostics v8"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR continuous utterance reset v9"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -36,17 +36,14 @@ DISPLAY_BLOCK = """function getDisplayResult() {
 PATCHED_DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
   let ans = '';
-  for (let s in resultList) {
-    if (resultList[s] == '') {
+  for (const item of resultList) {
+    const text = (item || '').trim();
+    if (text == '') {
       continue;
     }
 
-    if (resultList[s] == 'Speech detected') {
-      ans += '' + i + ': ' + resultList[s];
-      i += 1;
-    } else {
-      ans += ', ' + resultList[s] + '\\n';
-    }
+    ans += '' + i + ': ' + text + '\\n';
+    i += 1;
   }
 
   if (livePartialText.length > 0) {
@@ -114,6 +111,9 @@ let lastLayerStatusRenderAt = 0;
 let droppedDecodeSegments = 0;
 let lowConfidenceRedecodeCount = 0;
 let emptyFinalCount = 0;
+let finalSegmentCount = 0;
+let vadResetCount = 0;
+let decodeErrorCount = 0;
 let audioPreprocessStats = {
   noiseFloorRms: 0.006,
   inputRms: 0,
@@ -137,7 +137,7 @@ const liveInputMinRms = 0.018;
 const liveInputMinPeak = 0.10;
 const liveInputSilenceHoldFrames = 8;
 
-// Codex patch: Korean VAD-ASR recorder diagnostics v8.
+// Codex patch: Korean VAD-ASR continuous utterance reset v9.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -283,6 +283,7 @@ function renderLayerStatus(force, detail = '') {
       `avg decode ${avgDecodeMs.toFixed(0)} ms, retry ${lowConfidenceRedecodeCount}, ` +
       `empty ${emptyFinalCount}, stream ${partialDecodeCount}/${partialEmptyCount}, ` +
       `live ${liveOfflineDecodeCount}/${liveOfflineEmptyCount}, ` +
+      `segments ${finalSegmentCount}, resets ${vadResetCount}, errors ${decodeErrorCount}, ` +
       `input ${liveInputSpeechFrameCount}/${liveInputFrameCount}, ` +
       `rec ${recorderState}, audioFrames ${audioProcessFrameCount}, track ${mediaTrackState}, ` +
       `dropped ${droppedDecodeSegments}`;
@@ -455,6 +456,18 @@ function resetOnlineStream() {
   if (onlineRecognizer && onlineStream) {
     onlineRecognizer.reset(onlineStream);
   }
+}
+
+function resetVadWindowAfterFinal(reason) {
+  printed = false;
+  if (vad) {
+    vad.reset();
+  }
+  if (buffer) {
+    buffer.reset();
+  }
+  vadResetCount += 1;
+  renderLayerStatus(true, reason);
 }
 
 function acceptOnlineSamples(samples) {
@@ -652,13 +665,16 @@ function enqueueSegmentForDecode(segment) {
   }
 
   const sourceSamples = new Float32Array(segment.samples);
+  finalSegmentCount += 1;
   resetOnlineStream();
   decodeQueue.push({
     samples: padSamples(sourceSamples, leftPaddingSamples, tailPaddingSamples),
     sourceSamples,
     queuedAt: performance.now(),
   });
-  clearLiveSpeechSamples();
+  resetLiveSpeechBuffer();
+  liveInputActive = false;
+  liveInputSilenceFrames = 0;
   lastResult = `final 디코딩 대기 (${decodeQueue.length})`;
   renderResults();
   renderLayerStatus(true, 'final queued');
@@ -685,62 +701,70 @@ function pumpDecodeQueue() {
     return;
   }
 
-  const startedAt = performance.now();
-  let decoded = decodeOfflineSamples(item.samples);
-  let usedRedecode = false;
+  try {
+    const startedAt = performance.now();
+    let decoded = decodeOfflineSamples(item.samples);
+    let usedRedecode = false;
 
-  const duration = item.samples.length / expectedSampleRate;
-  if (isLowConfidenceResult(decoded.text, duration)) {
-    usedRedecode = true;
-    lowConfidenceRedecodeCount += 1;
-    lastResult = `보정 재시도 (${lowConfidenceRedecodeCount})`;
+    const duration = item.samples.length / expectedSampleRate;
+    if (isLowConfidenceResult(decoded.text, duration)) {
+      usedRedecode = true;
+      lowConfidenceRedecodeCount += 1;
+      lastResult = `보정 재시도 (${lowConfidenceRedecodeCount})`;
+      renderResults();
+      renderLayerStatus(true, 'low confidence retry');
+      const redecodeSamples = padSamples(
+          item.sourceSamples,
+          leftPaddingSamples + redecodePaddingSamples,
+          tailPaddingSamples + redecodePaddingSamples);
+      const fallback = decodeOfflineSamples(redecodeSamples);
+      decoded = chooseBetterResult(decoded, fallback, duration);
+    }
+
+    const decodeMs = performance.now() - startedAt;
+    decodeCount += 1;
+    totalDecodeMs += decodeMs;
+
+    let text = decoded.text;
+    let usedLivePartialFallback = false;
+    if (text === '' && livePartialText !== '') {
+      text = livePartialText;
+      usedLivePartialFallback = true;
+    }
+    if (text === '') {
+      emptyFinalCount += 1;
+    }
+    const queuedMs = startedAt - item.queuedAt;
+    const realtimeRatio = decodeMs / Math.max(duration * 1000, 1);
+    let line = `Duration: ${duration.toFixed(3)} seconds`;
+    if (text !== '') {
+      line += `. Result: ${text}`;
+    }
+    line += `. Decode: ${decodeMs.toFixed(0)} ms`;
+    line += `. RT: ${realtimeRatio.toFixed(2)}x`;
+    line += `. Wait: ${queuedMs.toFixed(0)} ms`;
+    if (usedRedecode) {
+      line += `. Retry: yes`;
+    }
+    if (usedLivePartialFallback) {
+      line += `. Fallback: live partial`;
+    }
+
+    resultList.push(line);
+    renderAudioClip(item.samples, line);
+    resetOnlineStream();
+    livePartialText = '';
+    livePartialUpdatedAt = 0;
+    lastResult = decodeQueue.length > 0 ? `final 디코딩 대기 (${decodeQueue.length})` : '';
     renderResults();
-    renderLayerStatus(true, 'low confidence retry');
-    const redecodeSamples = padSamples(
-        item.sourceSamples,
-        leftPaddingSamples + redecodePaddingSamples,
-        tailPaddingSamples + redecodePaddingSamples);
-    const fallback = decodeOfflineSamples(redecodeSamples);
-    decoded = chooseBetterResult(decoded, fallback, duration);
+    renderLayerStatus(true, text === '' ? 'empty final' : 'final ready');
+  } catch (error) {
+    decodeErrorCount += 1;
+    console.error('final decode failed', error);
+    lastResult = `final 디코딩 오류 (${decodeErrorCount})`;
+    renderResults();
+    renderLayerStatus(true, 'final decode error');
   }
-
-  const decodeMs = performance.now() - startedAt;
-  decodeCount += 1;
-  totalDecodeMs += decodeMs;
-
-  let text = decoded.text;
-  let usedLivePartialFallback = false;
-  if (text === '' && livePartialText !== '') {
-    text = livePartialText;
-    usedLivePartialFallback = true;
-  }
-  if (text === '') {
-    emptyFinalCount += 1;
-  }
-  const queuedMs = startedAt - item.queuedAt;
-  const realtimeRatio = decodeMs / Math.max(duration * 1000, 1);
-  let line = `Duration: ${duration.toFixed(3)} seconds`;
-  if (text !== '') {
-    line += `. Result: ${text}`;
-  }
-  line += `. Decode: ${decodeMs.toFixed(0)} ms`;
-  line += `. RT: ${realtimeRatio.toFixed(2)}x`;
-  line += `. Wait: ${queuedMs.toFixed(0)} ms`;
-  if (usedRedecode) {
-    line += `. Retry: yes`;
-  }
-  if (usedLivePartialFallback) {
-    line += `. Fallback: live partial`;
-  }
-
-  resultList.push(line);
-  renderAudioClip(item.samples, line);
-  resetOnlineStream();
-  livePartialText = '';
-  livePartialUpdatedAt = 0;
-  lastResult = decodeQueue.length > 0 ? `final 디코딩 대기 (${decodeQueue.length})` : '';
-  renderResults();
-  renderLayerStatus(true, text === '' ? 'empty final' : 'final ready');
 
   setTimeout(pumpDecodeQueue, 0);
 }
@@ -813,6 +837,9 @@ PATCHED_CLEAR_BLOCK = """clearBtn.onclick = function() {
   decodeQueue = [];
   lowConfidenceRedecodeCount = 0;
   emptyFinalCount = 0;
+  finalSegmentCount = 0;
+  vadResetCount = 0;
+  decodeErrorCount = 0;
   droppedDecodeSegments = 0;
   resetOnlineStream();
   soundClips.innerHTML = '';
@@ -1076,10 +1103,15 @@ DECODE_BLOCK = """        while (!vad.isEmpty()) {
         }
 """
 
-PATCHED_DECODE_BLOCK = """        while (!vad.isEmpty()) {
+PATCHED_DECODE_BLOCK = """        let queuedFinalSegment = false;
+        while (!vad.isEmpty()) {
           const segment = vad.front();
           enqueueSegmentForDecode(segment);
+          queuedFinalSegment = true;
           vad.pop();
+        }
+        if (queuedFinalSegment) {
+          resetVadWindowAfterFinal('ready for next utterance');
         }
 """
 
