@@ -1,17 +1,19 @@
 # sherpa-onnx WASM 한국어 STT 테스트
 
-이 저장소는 `sherpa-onnx`의 WebAssembly ASR 데모를 한국어 스트리밍 모델로 빌드하고 브라우저에서 테스트하기 위한 최소 래퍼입니다.
+이 저장소는 `sherpa-onnx`의 WebAssembly ASR 데모를 한국어 온디바이스 모델로 빌드하고 브라우저에서 테스트하기 위한 최소 래퍼입니다.
 WASM pthread 실행에 필요한 `SharedArrayBuffer`를 사용할 수 있도록 `npm run start`는 COOP/COEP 헤더가 포함된 전용 정적 서버를 실행합니다.
+마이크 음성은 외부 STT API로 전송하지 않고, 브라우저에 로드된 WASM 런타임과 로컬 모델 파일에서 처리합니다.
 
 사용 모델:
 
-- `sherpa-onnx-streaming-zipformer-korean-2024-06-16`
-- 공식 문서 기준 Korean-only streaming Zipformer 모델
+- 기본값: `sherpa-onnx-zipformer-korean-2024-06-24`
+- 정확도 우선: Silero VAD로 발화 구간을 자르고 offline Korean Zipformer로 인식
+- 기존 streaming 비교가 필요하면 `SHERPA_DEMO_MODE=streaming npm run setup` 사용
 - 기본 빌드는 정확도 우선 `fp32` ONNX 파일을 사용
 
 ## 준비
 
-Emscripten, `sherpa-onnx`, 한국어 모델, WASM 산출물은 저장소에 커밋하지 않습니다. 아래 명령이 `.sherpa-build/`에서 빌드하고 `public/sherpa-ko-wasm/`로 산출물을 복사합니다.
+Emscripten, `sherpa-onnx`, 한국어 모델, WASM 산출물은 저장소에 커밋하지 않습니다. 아래 명령이 `.sherpa-build/`에서 빌드하고 `public/sherpa-ko-wasm/`로 산출물을 복사합니다. 이 준비 단계에서는 모델 다운로드가 필요하지만, 실행 중 음성 인식은 온디바이스로 처리됩니다.
 
 ```bash
 npm run setup
@@ -28,6 +30,12 @@ SHERPA_MODEL_PRECISION=int8 npm run setup
 
 ```bash
 SHERPA_SKIP_UPDATES=1 npm run setup
+```
+
+기존 streaming 모델을 비교용으로 다시 만들려면:
+
+```bash
+SHERPA_DEMO_MODE=streaming SHERPA_SKIP_UPDATES=1 npm run setup
 ```
 
 ## 실행

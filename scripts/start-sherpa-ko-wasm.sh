@@ -12,7 +12,9 @@ if [ ! -f "$OUTPUT_DIR/index.html" ]; then
   exit 1
 fi
 
-python3 "$ROOT_DIR/scripts/patch_sherpa_app_asr.py" "$OUTPUT_DIR/app-asr.js"
+if [ -f "$OUTPUT_DIR/app-asr.js" ]; then
+  python3 "$ROOT_DIR/scripts/patch_sherpa_app_asr.py" "$OUTPUT_DIR/app-asr.js"
+fi
 
 echo "Serving sherpa-onnx Korean WASM demo"
 echo "URL: http://$HOST:$PORT/"

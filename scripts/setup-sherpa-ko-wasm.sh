@@ -4,18 +4,27 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${SHERPA_WORK_DIR:-"$ROOT_DIR/.sherpa-build"}"
 OUTPUT_DIR="${SHERPA_OUTPUT_DIR:-"$ROOT_DIR/public/sherpa-ko-wasm"}"
+DEMO_MODE="${SHERPA_DEMO_MODE:-vad-asr}"
 MODEL_PRECISION="${SHERPA_MODEL_PRECISION:-fp32}"
 SKIP_UPDATES="${SHERPA_SKIP_UPDATES:-0}"
 
 EMSDK_DIR="$WORK_DIR/emsdk"
 SHERPA_DIR="$WORK_DIR/sherpa-onnx"
-ASSETS_DIR="$SHERPA_DIR/wasm/asr/assets"
+STREAMING_ASSETS_DIR="$SHERPA_DIR/wasm/asr/assets"
+VAD_ASR_ASSETS_DIR="$SHERPA_DIR/wasm/vad-asr/assets"
 PYTHON_TOOLS_DIR="$WORK_DIR/python-tools"
+SILERO_VAD_MODEL="$WORK_DIR/silero_vad.onnx"
+SILERO_VAD_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 
-MODEL_NAME="sherpa-onnx-streaming-zipformer-korean-2024-06-16"
-MODEL_ARCHIVE="$MODEL_NAME.tar.bz2"
-MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$MODEL_ARCHIVE"
-MODEL_DIR="$ASSETS_DIR/$MODEL_NAME"
+STREAMING_MODEL_NAME="sherpa-onnx-streaming-zipformer-korean-2024-06-16"
+STREAMING_MODEL_ARCHIVE="$STREAMING_MODEL_NAME.tar.bz2"
+STREAMING_MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$STREAMING_MODEL_ARCHIVE"
+STREAMING_MODEL_DIR="$STREAMING_ASSETS_DIR/$STREAMING_MODEL_NAME"
+
+OFFLINE_MODEL_NAME="sherpa-onnx-zipformer-korean-2024-06-24"
+OFFLINE_MODEL_ARCHIVE="$OFFLINE_MODEL_NAME.tar.bz2"
+OFFLINE_MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$OFFLINE_MODEL_ARCHIVE"
+OFFLINE_MODEL_DIR="$VAD_ASR_ASSETS_DIR/$OFFLINE_MODEL_NAME"
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -56,6 +65,71 @@ select_model_files() {
       exit 1
       ;;
   esac
+}
+
+prepare_streaming_assets() {
+  mkdir -p "$STREAMING_ASSETS_DIR"
+  cd "$STREAMING_ASSETS_DIR"
+
+  if [ ! -d "$STREAMING_MODEL_DIR" ]; then
+    download_file "$STREAMING_MODEL_URL" "$STREAMING_MODEL_ARCHIVE"
+    tar xvf "$STREAMING_MODEL_ARCHIVE"
+    rm -f "$STREAMING_MODEL_ARCHIVE"
+  fi
+
+  select_model_files
+
+  rm -f encoder.onnx decoder.onnx joiner.onnx tokens.txt
+  cp "$STREAMING_MODEL_DIR/$MODEL_ENCODER" encoder.onnx
+  cp "$STREAMING_MODEL_DIR/$MODEL_DECODER" decoder.onnx
+  cp "$STREAMING_MODEL_DIR/$MODEL_JOINER" joiner.onnx
+  cp "$STREAMING_MODEL_DIR/tokens.txt" tokens.txt
+
+  echo "Using $MODEL_PRECISION streaming Korean model files:"
+  echo "  encoder: $MODEL_ENCODER"
+  echo "  decoder: $MODEL_DECODER"
+  echo "  joiner:  $MODEL_JOINER"
+
+  BUILD_SCRIPT="./build-wasm-simd-asr.sh"
+  BUILD_OUTPUT_DIR="$SHERPA_DIR/build-wasm-simd-asr/install/bin/wasm/asr"
+  MODEL_NAME="$STREAMING_MODEL_NAME"
+  MODEL_URL="$STREAMING_MODEL_URL"
+  MODEL_RUNTIME="sherpa-onnx WebAssembly ASR"
+}
+
+prepare_vad_asr_assets() {
+  mkdir -p "$VAD_ASR_ASSETS_DIR"
+  cd "$VAD_ASR_ASSETS_DIR"
+
+  if [ ! -d "$OFFLINE_MODEL_DIR" ]; then
+    download_file "$OFFLINE_MODEL_URL" "$OFFLINE_MODEL_ARCHIVE"
+    tar xvf "$OFFLINE_MODEL_ARCHIVE"
+    rm -f "$OFFLINE_MODEL_ARCHIVE"
+  fi
+
+  if [ ! -f "$SILERO_VAD_MODEL" ]; then
+    download_file "$SILERO_VAD_URL" "$SILERO_VAD_MODEL"
+  fi
+
+  select_model_files
+
+  rm -f transducer-encoder.onnx transducer-decoder.onnx transducer-joiner.onnx tokens.txt silero_vad.onnx
+  cp "$OFFLINE_MODEL_DIR/$MODEL_ENCODER" transducer-encoder.onnx
+  cp "$OFFLINE_MODEL_DIR/$MODEL_DECODER" transducer-decoder.onnx
+  cp "$OFFLINE_MODEL_DIR/$MODEL_JOINER" transducer-joiner.onnx
+  cp "$OFFLINE_MODEL_DIR/tokens.txt" tokens.txt
+  cp "$SILERO_VAD_MODEL" silero_vad.onnx
+
+  echo "Using $MODEL_PRECISION offline Korean model files with Silero VAD:"
+  echo "  encoder: $MODEL_ENCODER"
+  echo "  decoder: $MODEL_DECODER"
+  echo "  joiner:  $MODEL_JOINER"
+
+  BUILD_SCRIPT="./build-wasm-simd-vad-asr.sh"
+  BUILD_OUTPUT_DIR="$SHERPA_DIR/build-wasm-simd-vad-asr/install/bin/wasm/vad-asr"
+  MODEL_NAME="$OFFLINE_MODEL_NAME"
+  MODEL_URL="$OFFLINE_MODEL_URL"
+  MODEL_RUNTIME="sherpa-onnx WebAssembly VAD + offline ASR"
 }
 
 require_command git
@@ -99,46 +173,41 @@ elif [ "$SKIP_UPDATES" != "1" ]; then
   git -C "$SHERPA_DIR" pull --ff-only
 fi
 
-mkdir -p "$ASSETS_DIR"
-cd "$ASSETS_DIR"
-
-if [ ! -d "$MODEL_DIR" ]; then
-  download_file "$MODEL_URL" "$MODEL_ARCHIVE"
-  tar xvf "$MODEL_ARCHIVE"
-  rm -f "$MODEL_ARCHIVE"
-fi
-
-select_model_files
-
-rm -f encoder.onnx decoder.onnx joiner.onnx tokens.txt
-cp "$MODEL_DIR/$MODEL_ENCODER" encoder.onnx
-cp "$MODEL_DIR/$MODEL_DECODER" decoder.onnx
-cp "$MODEL_DIR/$MODEL_JOINER" joiner.onnx
-cp "$MODEL_DIR/tokens.txt" tokens.txt
-
-echo "Using $MODEL_PRECISION Korean model files:"
-echo "  encoder: $MODEL_ENCODER"
-echo "  decoder: $MODEL_DECODER"
-echo "  joiner:  $MODEL_JOINER"
+case "$DEMO_MODE" in
+  streaming)
+    prepare_streaming_assets
+    ;;
+  vad-asr)
+    prepare_vad_asr_assets
+    ;;
+  *)
+    echo "Unsupported SHERPA_DEMO_MODE: $DEMO_MODE" >&2
+    echo "Expected one of: vad-asr, streaming" >&2
+    exit 1
+    ;;
+esac
 
 cd "$SHERPA_DIR"
-./build-wasm-simd-asr.sh
+"$BUILD_SCRIPT"
 
 rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
 touch "$OUTPUT_DIR/.gitkeep"
-cp -R "$SHERPA_DIR/build-wasm-simd-asr/install/bin/wasm/asr/." "$OUTPUT_DIR/"
-python3 "$ROOT_DIR/scripts/patch_sherpa_app_asr.py" "$OUTPUT_DIR/app-asr.js"
+cp -R "$BUILD_OUTPUT_DIR/." "$OUTPUT_DIR/"
+if [ "$DEMO_MODE" = "streaming" ]; then
+  python3 "$ROOT_DIR/scripts/patch_sherpa_app_asr.py" "$OUTPUT_DIR/app-asr.js"
+fi
 
 cat >"$OUTPUT_DIR/MODEL.txt" <<EOF
 Model: $MODEL_NAME
 Source: $MODEL_URL
 Language: Korean
+Demo mode: $DEMO_MODE
 Precision: $MODEL_PRECISION
 Encoder: $MODEL_ENCODER
 Decoder: $MODEL_DECODER
 Joiner: $MODEL_JOINER
-Runtime: sherpa-onnx WebAssembly ASR
+Runtime: $MODEL_RUNTIME
 EOF
 
 echo
