@@ -7,6 +7,6 @@
     "setup": "bash scripts/setup-sherpa-ko-wasm.sh",
     "start": "bash scripts/start-sherpa-ko-wasm.sh",
     "clean": "bash scripts/clean-generated.sh",
-    "verify": "bash -n scripts/setup-sherpa-ko-wasm.sh scripts/start-sherpa-ko-wasm.sh scripts/clean-generated.sh && python3 -m py_compile scripts/serve-sherpa-ko-wasm.py scripts/patch_sherpa_app_asr.py"
+    "verify": "bash -n scripts/setup-sherpa-ko-wasm.sh scripts/start-sherpa-ko-wasm.sh scripts/clean-generated.sh && python3 -m py_compile scripts/serve-sherpa-ko-wasm.py scripts/patch_sherpa_app_asr.py scripts/patch_sherpa_app_vad_asr.py"
   }
 }

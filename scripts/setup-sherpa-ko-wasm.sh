@@ -196,6 +196,8 @@ touch "$OUTPUT_DIR/.gitkeep"
 cp -R "$BUILD_OUTPUT_DIR/." "$OUTPUT_DIR/"
 if [ "$DEMO_MODE" = "streaming" ]; then
   python3 "$ROOT_DIR/scripts/patch_sherpa_app_asr.py" "$OUTPUT_DIR/app-asr.js"
+elif [ "$DEMO_MODE" = "vad-asr" ]; then
+  python3 "$ROOT_DIR/scripts/patch_sherpa_app_vad_asr.py" "$OUTPUT_DIR/app-vad-asr.js"
 fi
 
 cat >"$OUTPUT_DIR/MODEL.txt" <<EOF
