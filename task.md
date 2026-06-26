@@ -28,6 +28,7 @@
 - [x] 마이크 입력 기반 실시간 partial 디코딩 트리거 구현
 - [x] 녹음 상태 진단과 AudioContext resume 처리 구현
 - [x] 연속 발화를 위한 VAD reset과 디코딩 큐 보호 구현
+- [x] recognizer 초기화 상태와 마이크 입력 진단 구현
 
 ## 완료 기록
 
@@ -55,3 +56,4 @@
 | 마이크 입력 기반 partial 트리거 | `feat: 온디바이스 실시간 입력 감지 구현` | `npm run verify`, JS 문법 검사와 브라우저 로드 확인 |
 | 녹음 상태 진단/AudioContext resume | `feat: 온디바이스 녹음 상태 진단 구현` | `npm run verify`, JS 문법 검사와 서버 JS 확인 |
 | 연속 발화 reset/큐 보호 | `feat: 온디바이스 연속 발화 인식 구현` | `npm run verify`, JS 문법 검사와 생성 JS 확인 |
+| recognizer/입력 진단 | `feat: 온디바이스 입력 진단 구현` | `npm run verify`, JS 문법 검사와 서버 JS 확인 |

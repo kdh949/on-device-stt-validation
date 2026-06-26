@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR continuous utterance reset v9"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR recognizer input diagnostics v10"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -102,6 +102,7 @@ let liveInputSilenceFrames = 0;
 let liveInputFrameCount = 0;
 let liveInputSpeechFrameCount = 0;
 let recorderState = 'initializing';
+let recognizerState = 'initializing';
 let audioProcessFrameCount = 0;
 let mediaTrackState = 'not requested';
 let runtimeReady = false;
@@ -118,6 +119,8 @@ let audioPreprocessStats = {
   noiseFloorRms: 0.006,
   inputRms: 0,
   outputRms: 0,
+  inputPeak: 0,
+  outputPeak: 0,
   peak: 0,
   gain: 1,
 };
@@ -133,11 +136,11 @@ const minLiveOfflinePartialSamples = Math.round(0.60 * expectedSampleRate);
 const liveOfflinePartialIntervalMs = 650;
 const liveOfflinePartialMaxSamples = Math.round(7.0 * expectedSampleRate);
 const livePartialRightPaddingSamples = Math.round(0.25 * expectedSampleRate);
-const liveInputMinRms = 0.018;
-const liveInputMinPeak = 0.10;
+const liveInputMinRms = 0.006;
+const liveInputMinPeak = 0.035;
 const liveInputSilenceHoldFrames = 8;
 
-// Codex patch: Korean VAD-ASR continuous utterance reset v9.
+// Codex patch: Korean VAD-ASR recognizer input diagnostics v10.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -236,6 +239,8 @@ function preprocessSamples(input) {
   audioPreprocessStats.inputRms = stats.rms;
   audioPreprocessStats.outputRms =
       output.length === 0 ? 0 : Math.sqrt(outputSum / output.length);
+  audioPreprocessStats.inputPeak = stats.peak;
+  audioPreprocessStats.outputPeak = outputPeak;
   audioPreprocessStats.peak = outputPeak;
   audioPreprocessStats.gain = gain;
   return output;
@@ -274,11 +279,13 @@ function renderLayerStatus(force, detail = '') {
   const avgDecodeMs = decodeCount === 0 ? 0 : totalDecodeMs / decodeCount;
   const inputDb = rmsToDb(audioPreprocessStats.inputRms);
   const outputDb = rmsToDb(audioPreprocessStats.outputRms);
+  const peakDb = rmsToDb(audioPreprocessStats.inputPeak);
   const noiseDb = rmsToDb(audioPreprocessStats.noiseFloorRms);
   const stateText = detail.length > 0 ? `${detail} · ` : '';
   element.textContent =
       `${stateText}lang ${getRecognitionLanguage()} · 전처리 ${inputDb.toFixed(0)}→${outputDb.toFixed(0)} dB ` +
-      `(noise ${noiseDb.toFixed(0)} dB, gain ${audioPreprocessStats.gain.toFixed(2)}x), ` +
+      `(peak ${peakDb.toFixed(0)} dB, noise ${noiseDb.toFixed(0)} dB, gain ${audioPreprocessStats.gain.toFixed(2)}x), ` +
+      `recognizer ${recognizerState}, ` +
       `queue ${decodeQueue.length}, final ${decodeCount}, ` +
       `avg decode ${avgDecodeMs.toFixed(0)} ms, retry ${lowConfidenceRedecodeCount}, ` +
       `empty ${emptyFinalCount}, stream ${partialDecodeCount}/${partialEmptyCount}, ` +
@@ -546,20 +553,26 @@ function appendLiveSpeechSamples(samples) {
   scheduleLiveOfflinePartial(false);
 }
 
-function acceptLiveInputSamples(samples) {
-  if (!recognizer || samples.length === 0) {
+function acceptLiveInputSamples(rawSamples, asrSamples) {
+  if (rawSamples.length === 0 || asrSamples.length === 0) {
     return;
   }
 
   liveInputFrameCount += 1;
-  const stats = measureAudio(samples);
+  const stats = measureAudio(rawSamples);
   const isSpeechLike = stats.rms >= liveInputMinRms || stats.peak >= liveInputMinPeak;
 
   if (isSpeechLike) {
     liveInputSpeechFrameCount += 1;
+    if (!recognizer) {
+      lastResult = `offline recognizer ${recognizerState}: 입력은 감지됐지만 디코더가 준비되지 않았습니다`;
+      renderResults();
+      renderLayerStatus(true, 'recognizer not ready');
+      return;
+    }
     liveInputActive = true;
     liveInputSilenceFrames = 0;
-    appendLiveSpeechSamples(samples);
+    appendLiveSpeechSamples(asrSamples);
     if (lastResult === '' || isDecodeStatusText(lastResult)) {
       lastResult = '오디오 입력 감지: 한글 디코딩 중';
       renderResults();
@@ -573,7 +586,7 @@ function acceptLiveInputSamples(samples) {
 
   liveInputSilenceFrames += 1;
   if (liveInputSilenceFrames <= liveInputSilenceHoldFrames) {
-    appendLiveSpeechSamples(samples);
+    appendLiveSpeechSamples(asrSamples);
     return;
   }
 
@@ -871,6 +884,35 @@ PATCHED_RECOGNIZER_CONFIG_BLOCK = """  let config = {
   };
 """
 
+INIT_OFFLINE_START_BLOCK = """function initOfflineRecognizer() {
+  let config = {
+"""
+
+PATCHED_INIT_OFFLINE_START_BLOCK = """function initOfflineRecognizer() {
+  recognizerState = 'loading';
+  renderLayerStatus(true, 'offline recognizer loading');
+  try {
+  let config = {
+"""
+
+INIT_OFFLINE_END_BLOCK = """  recognizer = new OfflineRecognizer(config, Module);
+}
+"""
+
+PATCHED_INIT_OFFLINE_END_BLOCK = """  recognizer = new OfflineRecognizer(config, Module);
+  recognizerState = 'ready';
+  renderLayerStatus(true, 'offline recognizer ready');
+  } catch (error) {
+    recognizer = null;
+    recognizerState = 'error';
+    lastResult = `offline recognizer 초기화 실패: ${error?.message || error}`;
+    renderResults();
+    renderLayerStatus(true, 'offline recognizer error');
+    console.error('offline recognizer init failed', error);
+  }
+}
+"""
+
 COHERE_MODEL_BLOCK = """  if (fileExists('sense-voice.onnx') == 1) {
 """
 
@@ -1154,10 +1196,11 @@ PATCHED_AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuf
       audioProcessFrameCount += 1;
       mediaTrackState = stream.getAudioTracks()[0]?.readyState || 'unknown';
       samples = downsampleBuffer(samples, expectedSampleRate);
-      samples = preprocessSamples(samples);
-      acceptOnlineSamples(samples);
-      acceptLiveInputSamples(samples);
-      buffer.push(samples);
+      const rawSamples = samples;
+      const asrSamples = preprocessSamples(rawSamples);
+      acceptOnlineSamples(asrSamples);
+      acceptLiveInputSamples(rawSamples, asrSamples);
+      buffer.push(asrSamples);
 """
 
 RENDER_BLOCK = """      textArea.value = getDisplayResult();
@@ -1188,6 +1231,18 @@ def patch(path: Path) -> None:
         RECOGNIZER_CONFIG_BLOCK,
         PATCHED_RECOGNIZER_CONFIG_BLOCK,
         "recognizer config",
+    )
+    text = replace_once(
+        text,
+        INIT_OFFLINE_START_BLOCK,
+        PATCHED_INIT_OFFLINE_START_BLOCK,
+        "offline recognizer start",
+    )
+    text = replace_once(
+        text,
+        INIT_OFFLINE_END_BLOCK,
+        PATCHED_INIT_OFFLINE_END_BLOCK,
+        "offline recognizer end",
     )
     text = replace_once(text, COHERE_MODEL_BLOCK, PATCHED_COHERE_MODEL_BLOCK, "cohere model")
     text = replace_once(text, RUNTIME_READY_BLOCK, PATCHED_RUNTIME_READY_BLOCK, "runtime ready")
