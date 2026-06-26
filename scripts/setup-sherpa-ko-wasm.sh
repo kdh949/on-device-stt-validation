@@ -9,6 +9,7 @@ MODEL_PRECISION="${SHERPA_MODEL_PRECISION:-fp32}"
 MODEL_PRECISION_LABEL="$MODEL_PRECISION"
 OFFLINE_MODEL_FAMILY="${SHERPA_OFFLINE_MODEL_FAMILY:-zipformer}"
 SKIP_UPDATES="${SHERPA_SKIP_UPDATES:-0}"
+FORCE_REPACK="${SHERPA_FORCE_REPACK:-1}"
 
 EMSDK_DIR="$WORK_DIR/emsdk"
 SHERPA_DIR="$WORK_DIR/sherpa-onnx"
@@ -87,15 +88,18 @@ prepare_streaming_assets() {
   select_model_files
 
   rm -f encoder.onnx decoder.onnx joiner.onnx tokens.txt
+  rm -f bpe.model
   cp "$STREAMING_MODEL_DIR/$MODEL_ENCODER" encoder.onnx
   cp "$STREAMING_MODEL_DIR/$MODEL_DECODER" decoder.onnx
   cp "$STREAMING_MODEL_DIR/$MODEL_JOINER" joiner.onnx
   cp "$STREAMING_MODEL_DIR/tokens.txt" tokens.txt
+  cp "$STREAMING_MODEL_DIR/bpe.model" bpe.model
 
   echo "Using $MODEL_PRECISION streaming Korean model files:"
   echo "  encoder: $MODEL_ENCODER"
   echo "  decoder: $MODEL_DECODER"
   echo "  joiner:  $MODEL_JOINER"
+  echo "  tokenizer: bpe.model"
 
   BUILD_SCRIPT="./build-wasm-simd-asr.sh"
   BUILD_OUTPUT_DIR="$SHERPA_DIR/build-wasm-simd-asr/install/bin/wasm/asr"
@@ -122,8 +126,8 @@ prepare_vad_asr_assets() {
 
   cd "$VAD_ASR_ASSETS_DIR"
 
-  rm -f transducer-encoder.onnx transducer-decoder.onnx transducer-joiner.onnx tokens.txt silero_vad.onnx
-  rm -f streaming-encoder.onnx streaming-decoder.onnx streaming-joiner.onnx streaming-tokens.txt
+  rm -f transducer-encoder.onnx transducer-decoder.onnx transducer-joiner.onnx tokens.txt bpe.model silero_vad.onnx
+  rm -f streaming-encoder.onnx streaming-decoder.onnx streaming-joiner.onnx streaming-tokens.txt streaming-bpe.model
   rm -f encoder.int8.onnx encoder.int8.onnx.data decoder.int8.onnx
 
   case "$OFFLINE_MODEL_FAMILY" in
@@ -140,13 +144,16 @@ prepare_vad_asr_assets() {
       cp "$OFFLINE_MODEL_DIR/$MODEL_DECODER" transducer-decoder.onnx
       cp "$OFFLINE_MODEL_DIR/$MODEL_JOINER" transducer-joiner.onnx
       cp "$OFFLINE_MODEL_DIR/tokens.txt" tokens.txt
+      cp "$OFFLINE_MODEL_DIR/bpe.model" bpe.model
       MODEL_NAME="$OFFLINE_MODEL_NAME"
       MODEL_URL="$OFFLINE_MODEL_URL"
+      TOKENIZER_MODEL="bpe.model"
 
       echo "Using $MODEL_PRECISION offline Korean Zipformer files with Silero VAD:"
       echo "  encoder: $MODEL_ENCODER"
       echo "  decoder: $MODEL_DECODER"
       echo "  joiner:  $MODEL_JOINER"
+      echo "  tokenizer: bpe.model"
       ;;
     cohere)
       if [ ! -d "$COHERE_MODEL_DIR" ]; then
@@ -165,6 +172,7 @@ prepare_vad_asr_assets() {
       cp "$COHERE_MODEL_DIR/tokens.txt" tokens.txt
       MODEL_NAME="$COHERE_MODEL_NAME"
       MODEL_URL="$COHERE_MODEL_URL"
+      TOKENIZER_MODEL="none"
 
       echo "Using Cohere Transcribe 14-language int8 files with Silero VAD:"
       echo "  encoder: encoder.int8.onnx (+ encoder.int8.onnx.data)"
@@ -183,13 +191,27 @@ prepare_vad_asr_assets() {
   cp "$STREAMING_MODEL_DIR/decoder-epoch-99-avg-1.onnx" streaming-decoder.onnx
   cp "$STREAMING_MODEL_DIR/joiner-epoch-99-avg-1.int8.onnx" streaming-joiner.onnx
   cp "$STREAMING_MODEL_DIR/tokens.txt" streaming-tokens.txt
+  cp "$STREAMING_MODEL_DIR/bpe.model" streaming-bpe.model
 
   echo "Using int8 streaming Korean model files for realtime partials"
+  echo "  tokenizer: streaming-bpe.model"
 
   BUILD_SCRIPT="./build-wasm-simd-vad-asr.sh"
   BUILD_OUTPUT_DIR="$SHERPA_DIR/build-wasm-simd-vad-asr/install/bin/wasm/vad-asr"
   PARTIAL_MODEL_NAME="$STREAMING_MODEL_NAME"
+  PARTIAL_TOKENIZER_MODEL="streaming-bpe.model"
   MODEL_RUNTIME="sherpa-onnx WebAssembly VAD + offline ASR"
+}
+
+force_vad_asr_repack() {
+  if [ "$FORCE_REPACK" != "1" ]; then
+    return
+  fi
+
+  rm -f "$SHERPA_DIR/build-wasm-simd-vad-asr/bin/sherpa-onnx-wasm-main-vad-asr.data"
+  rm -f "$SHERPA_DIR/build-wasm-simd-vad-asr/bin/sherpa-onnx-wasm-main-vad-asr.js"
+  rm -f "$SHERPA_DIR/build-wasm-simd-vad-asr/install/bin/wasm/vad-asr/sherpa-onnx-wasm-main-vad-asr.data"
+  rm -f "$SHERPA_DIR/build-wasm-simd-vad-asr/install/bin/wasm/vad-asr/sherpa-onnx-wasm-main-vad-asr.js"
 }
 
 require_command git
@@ -250,6 +272,7 @@ esac
 cd "$SHERPA_DIR"
 if [ "$DEMO_MODE" = "vad-asr" ]; then
   python3 "$ROOT_DIR/scripts/patch_sherpa_vad_asr_cmake.py" "$SHERPA_DIR/wasm/vad-asr/CMakeLists.txt"
+  force_vad_asr_repack
 fi
 "$BUILD_SCRIPT"
 
@@ -272,8 +295,10 @@ Precision: $MODEL_PRECISION_LABEL
 Encoder: $MODEL_ENCODER
 Decoder: $MODEL_DECODER
 Joiner: $MODEL_JOINER
+Tokenizer: ${TOKENIZER_MODEL:-none}
 Runtime: $MODEL_RUNTIME
 Realtime partial model: ${PARTIAL_MODEL_NAME:-none}
+Realtime partial tokenizer: ${PARTIAL_TOKENIZER_MODEL:-none}
 EOF
 
 echo

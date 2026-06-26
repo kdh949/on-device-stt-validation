@@ -22,6 +22,7 @@
 - [x] VAD-ASR 발화 구간과 비동기 디코딩 흐름 개선
 - [x] 온디바이스 streaming partial과 offline final 하이브리드 인식 구현
 - [x] 온디바이스 STT 정확도 보정 레이어와 다국어 모델 확장 옵션 구현
+- [x] 한국어 Zipformer BPE 토크나이저 설정 수정
 
 ## 완료 기록
 
@@ -43,3 +44,4 @@
 | VAD-ASR 인식 흐름 보완 | `feat: 온디바이스 VAD-ASR 인식 안정화 구현` | `npm run verify`, VAD-ASR 패치 JS 문법 검사 통과 |
 | 온디바이스 하이브리드 실시간 인식 | `feat: 온디바이스 실시간 부분 인식 구현` | `npm run verify`, hybrid VAD-ASR WASM 산출물 재빌드 확인 |
 | 정확도 보정 레이어/다국어 확장 | `feat: 온디바이스 STT 정확도 보정 레이어 구현` | `npm run verify`, VAD-ASR 패치 JS 문법 검사 통과 |
+| 한국어 BPE 토크나이저 보정 | `feat: 온디바이스 한국어 토크나이저 설정 구현` | `npm run verify`, VAD-ASR WASM 산출물 재패킹 확인 |

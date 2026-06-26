@@ -10,6 +10,7 @@ WASM pthread 실행에 필요한 `SharedArrayBuffer`를 사용할 수 있도록 
 - 정확도 우선: Silero VAD로 발화 구간을 자르고 offline Korean Zipformer로 인식
 - 실시간 표시: int8 streaming Korean Zipformer로 partial transcript를 먼저 표시하고, VAD 구간은 offline 모델로 final 보정
 - 정확도 보정: 입력 RMS 정규화, DC offset 제거, VAD 구간 padding, 낮은 확신 결과 재디코딩, decode/queue 상태 표시를 적용
+- 한국어 Zipformer는 SentencePiece/BPE 토크나이저(`bpe.model`)를 사용하므로 WASM 패킹 시 `tokens.txt`와 `bpe.model`을 함께 포함
 - 기존 streaming 비교가 필요하면 `SHERPA_DEMO_MODE=streaming npm run setup` 사용
 - 기본 빌드는 정확도 우선 `fp32` ONNX 파일을 사용
 

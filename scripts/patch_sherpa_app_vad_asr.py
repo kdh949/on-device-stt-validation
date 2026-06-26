@@ -328,8 +328,8 @@ function createKoreanOnlineRecognizer(Module) {
       provider: 'cpu',
       debug: 0,
       modelType: 'transducer',
-      modelingUnit: 'cjkchar',
-      bpeVocab: '',
+      modelingUnit: 'bpe',
+      bpeVocab: './streaming-bpe.model',
     },
     decodingMethod: 'greedy_search',
     maxActivePaths: 4,
@@ -561,6 +561,9 @@ PATCHED_RECOGNIZER_CONFIG_BLOCK = """  let config = {
       debug: 0,
       tokens: './tokens.txt',
       numThreads: getWorkerThreadCount(),
+      modelingUnit: fileExists('sherpa-onnx-zipformer-korean-2024-06-24/bpe.model') == 1 ? 'bpe' : 'cjkchar',
+      bpeVocab: fileExists('sherpa-onnx-zipformer-korean-2024-06-24/bpe.model') == 1 ?
+          './sherpa-onnx-zipformer-korean-2024-06-24/bpe.model' : '',
     },
   };
 """
