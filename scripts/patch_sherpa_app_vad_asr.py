@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR full utterance buffer v13"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR transcript candidate selection v14"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -146,7 +146,7 @@ const liveInputSilenceHoldFrames = 12;
 const preSpeechMaxSamples = Math.round(0.80 * expectedSampleRate);
 const finalLiveMinExtraSamples = Math.round(0.20 * expectedSampleRate);
 
-// Codex patch: Korean VAD-ASR full utterance buffer v13.
+// Codex patch: Korean VAD-ASR transcript candidate selection v14.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -348,6 +348,21 @@ function scoreTranscriptCandidate(text, durationSeconds) {
   const alphaCount = (compact.match(/[A-Za-z]/g) || []).length;
   const charsPerSecond = compact.length / Math.max(durationSeconds, 0.1);
   let score = compact.length + hangulCount * 1.2 + alphaCount * 0.4;
+  if (durationSeconds > 2.0 && compact.length <= 2) {
+    score -= 8;
+  }
+  if (durationSeconds > 3.0 && compact.length < 4) {
+    score -= 6;
+  }
+  if (durationSeconds > 4.0 && compact.length < 6) {
+    score -= 4;
+  }
+  if (durationSeconds > 2.5 && charsPerSecond < 0.8) {
+    score -= 6;
+  }
+  if (durationSeconds > 3.0 && charsPerSecond < 0.45) {
+    score -= 8;
+  }
   if (/([가-힣A-Za-z])\\1{4,}/.test(compact)) {
     score -= 8;
   }
@@ -393,6 +408,51 @@ function chooseBetterResult(primary, fallback, durationSeconds) {
   const primaryScore = scoreTranscriptCandidate(primary.text, durationSeconds);
   const fallbackScore = scoreTranscriptCandidate(fallback.text, durationSeconds);
   return fallbackScore > primaryScore ? fallback : primary;
+}
+
+function makeTranscriptCandidate(text, source, durationSeconds) {
+  const normalized = normalizeKoreanTranscript(text);
+  return {
+    text: normalized,
+    source,
+    score: scoreTranscriptCandidate(normalized, durationSeconds),
+  };
+}
+
+function chooseBestTranscript(decoded, item, durationSeconds) {
+  const candidates = [
+    makeTranscriptCandidate(decoded.text, 'offline-final', durationSeconds),
+  ];
+  const queuedLivePartial = normalizeKoreanTranscript(item.livePartialText || '');
+  const queuedOnlinePartial =
+      normalizeKoreanTranscript(item.onlinePartialText || '');
+
+  if (queuedLivePartial !== '') {
+    candidates.push(
+        makeTranscriptCandidate(queuedLivePartial, 'live-partial', durationSeconds));
+  }
+  if (queuedOnlinePartial !== '' && queuedOnlinePartial !== queuedLivePartial) {
+    candidates.push(
+        makeTranscriptCandidate(queuedOnlinePartial, 'online-partial', durationSeconds));
+  }
+
+  let best = candidates[0];
+  for (const candidate of candidates.slice(1)) {
+    if (candidate.score > best.score) {
+      best = candidate;
+    }
+  }
+
+  const offline = candidates[0];
+  if (offline.text === '') {
+    return best;
+  }
+  if (best.source !== 'offline-final' &&
+      (isLowConfidenceResult(offline.text, durationSeconds) ||
+       best.score > offline.score + 3)) {
+    return best;
+  }
+  return offline;
 }
 
 function createKoreanVad(Module) {
@@ -744,6 +804,8 @@ function enqueueSegmentForDecode(segment) {
   const vadSamples = new Float32Array(segment.samples);
   const finalInput = chooseFinalDecodeSamples(vadSamples);
   const sourceSamples = finalInput.samples;
+  const queuedLivePartialText = livePartialText;
+  const queuedOnlinePartialText = lastPartialText;
   finalSegmentCount += 1;
   resetOnlineStream();
   decodeQueue.push({
@@ -753,6 +815,8 @@ function enqueueSegmentForDecode(segment) {
     liveDurationSeconds: finalInput.liveDurationSeconds,
     vadDurationSeconds: finalInput.vadDurationSeconds,
     rawDurationSeconds: sourceSamples.length / expectedSampleRate,
+    livePartialText: queuedLivePartialText,
+    onlinePartialText: queuedOnlinePartialText,
     queuedAt: performance.now(),
   });
   resetLiveSpeechBuffer();
@@ -809,12 +873,10 @@ function pumpDecodeQueue() {
     decodeCount += 1;
     totalDecodeMs += decodeMs;
 
-    let text = decoded.text;
-    let usedLivePartialFallback = false;
-    if (text === '' && livePartialText !== '') {
-      text = livePartialText;
-      usedLivePartialFallback = true;
-    }
+    const transcriptChoice = chooseBestTranscript(decoded, item, duration);
+    let text = transcriptChoice.text;
+    const transcriptSource = transcriptChoice.source;
+    const usedLivePartialFallback = transcriptSource !== 'offline-final';
     if (text === '') {
       emptyFinalCount += 1;
     }
@@ -831,6 +893,7 @@ function pumpDecodeQueue() {
     if (text !== '') {
       line += `. Result: ${text}`;
     }
+    line += `. Transcript: ${transcriptSource}`;
     line += `. Decode: ${decodeMs.toFixed(0)} ms`;
     line += `. RT: ${realtimeRatio.toFixed(2)}x`;
     line += `. Wait: ${queuedMs.toFixed(0)} ms`;
@@ -838,7 +901,7 @@ function pumpDecodeQueue() {
       line += `. Retry: yes`;
     }
     if (usedLivePartialFallback) {
-      line += `. Fallback: live partial`;
+      line += `. Fallback: ${transcriptSource}`;
     }
 
     resultList.push(line);

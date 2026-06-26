@@ -32,6 +32,7 @@
 - [x] offline recognizer greedy 초기화 안정화 구현
 - [x] 한국어 발화 구간과 입력 전처리 정확도 튜닝 구현
 - [x] 전체 발화 버퍼 기반 final 디코딩 구현
+- [x] final/partial transcript 후보 선택 구현
 
 ## 완료 기록
 
@@ -63,3 +64,4 @@
 | offline recognizer greedy 초기화 | `feat: 온디바이스 디코더 초기화 안정화 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready 확인 |
 | 한국어 발화 정확도 튜닝 | `feat: 온디바이스 한국어 인식 정확도 개선 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready/fallback 확인 |
 | 전체 발화 final 디코딩 | `feat: 온디바이스 전체 발화 디코딩 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready/fallback 확인 |
+| transcript 후보 선택 | `feat: 온디바이스 transcript 후보 선택 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready/fallback 확인 |
