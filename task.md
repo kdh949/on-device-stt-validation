@@ -25,6 +25,7 @@
 - [x] 한국어 Zipformer BPE 토크나이저 설정 수정
 - [x] 실시간 partial transcript 표시 상태 분리
 - [x] 발화 중 rolling offline partial 디코딩 구현
+- [x] 마이크 입력 기반 실시간 partial 디코딩 트리거 구현
 
 ## 완료 기록
 
@@ -49,3 +50,4 @@
 | 한국어 BPE 토크나이저 보정 | `feat: 온디바이스 한국어 토크나이저 설정 구현` | `npm run verify`, VAD-ASR WASM 산출물 재패킹 확인 |
 | 실시간 partial 표시 분리 | `feat: 온디바이스 실시간 한글 표시 구현` | `npm run verify`, VAD-ASR 패치 JS 문법 검사 통과 |
 | rolling offline partial 디코딩 | `feat: 온디바이스 실시간 한글 디코딩 구현` | `npm run verify`, JS 문법 검사와 브라우저 로드 확인 |
+| 마이크 입력 기반 partial 트리거 | `feat: 온디바이스 실시간 입력 감지 구현` | `npm run verify`, JS 문법 검사와 브라우저 로드 확인 |

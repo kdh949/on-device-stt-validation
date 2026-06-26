@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR rolling offline partial v5"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR audio-gated realtime partial v7"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -99,6 +99,11 @@ let liveOfflineDecodeCount = 0;
 let liveOfflineEmptyCount = 0;
 let lastLiveOfflineDecodeAt = 0;
 let liveSpeechGeneration = 0;
+let liveSpeechClearAfterDecode = false;
+let liveInputActive = false;
+let liveInputSilenceFrames = 0;
+let liveInputFrameCount = 0;
+let liveInputSpeechFrameCount = 0;
 let layerStatusElement = null;
 let lastLayerStatusRenderAt = 0;
 let droppedDecodeSegments = 0;
@@ -123,8 +128,11 @@ const minLiveOfflinePartialSamples = Math.round(0.60 * expectedSampleRate);
 const liveOfflinePartialIntervalMs = 650;
 const liveOfflinePartialMaxSamples = Math.round(7.0 * expectedSampleRate);
 const livePartialRightPaddingSamples = Math.round(0.25 * expectedSampleRate);
+const liveInputMinRms = 0.018;
+const liveInputMinPeak = 0.10;
+const liveInputSilenceHoldFrames = 8;
 
-// Codex patch: Korean VAD-ASR rolling offline partial v5.
+// Codex patch: Korean VAD-ASR audio-gated realtime partial v7.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -260,6 +268,7 @@ function renderLayerStatus(force, detail = '') {
       `avg decode ${avgDecodeMs.toFixed(0)} ms, retry ${lowConfidenceRedecodeCount}, ` +
       `empty ${emptyFinalCount}, stream ${partialDecodeCount}/${partialEmptyCount}, ` +
       `live ${liveOfflineDecodeCount}/${liveOfflineEmptyCount}, ` +
+      `input ${liveInputSpeechFrameCount}/${liveInputFrameCount}, ` +
       `dropped ${droppedDecodeSegments}`;
   lastLayerStatusRenderAt = now;
 }
@@ -472,7 +481,15 @@ function resetLiveSpeechBuffer() {
   liveSpeechChunks = [];
   liveSpeechSampleCount = 0;
   liveOfflineDecodePending = false;
+  liveSpeechClearAfterDecode = false;
   liveSpeechGeneration += 1;
+}
+
+function clearLiveSpeechSamples() {
+  liveSpeechChunks = [];
+  liveSpeechSampleCount = 0;
+  liveOfflineDecodePending = false;
+  liveSpeechClearAfterDecode = false;
 }
 
 function collectLiveSpeechSamples() {
@@ -498,6 +515,51 @@ function appendLiveSpeechSamples(samples) {
     liveSpeechSampleCount -= removed.length;
   }
   scheduleLiveOfflinePartial(false);
+}
+
+function acceptLiveInputSamples(samples) {
+  if (!recognizer || samples.length === 0) {
+    return;
+  }
+
+  liveInputFrameCount += 1;
+  const stats = measureAudio(samples);
+  const isSpeechLike = stats.rms >= liveInputMinRms || stats.peak >= liveInputMinPeak;
+
+  if (isSpeechLike) {
+    liveInputSpeechFrameCount += 1;
+    liveInputActive = true;
+    liveInputSilenceFrames = 0;
+    appendLiveSpeechSamples(samples);
+    if (lastResult === '' || isDecodeStatusText(lastResult)) {
+      lastResult = '오디오 입력 감지: 한글 디코딩 중';
+      renderResults();
+    }
+    return;
+  }
+
+  if (!liveInputActive) {
+    return;
+  }
+
+  liveInputSilenceFrames += 1;
+  if (liveInputSilenceFrames <= liveInputSilenceHoldFrames) {
+    appendLiveSpeechSamples(samples);
+    return;
+  }
+
+  if (liveSpeechSampleCount >= minLiveOfflinePartialSamples) {
+    liveSpeechClearAfterDecode = true;
+    scheduleLiveOfflinePartial(true);
+  } else {
+    clearLiveSpeechSamples();
+  }
+  liveInputActive = false;
+  liveInputSilenceFrames = 0;
+  if (lastResult === '오디오 입력 감지: 한글 디코딩 중') {
+    lastResult = '';
+    renderResults();
+  }
 }
 
 function scheduleLiveOfflinePartial(force) {
@@ -552,6 +614,8 @@ function scheduleLiveOfflinePartial(force) {
       liveOfflineDecodeRunning = false;
       if (liveOfflineDecodePending) {
         scheduleLiveOfflinePartial(true);
+      } else if (liveSpeechClearAfterDecode) {
+        clearLiveSpeechSamples();
       }
     }
   }, 0);
@@ -578,7 +642,7 @@ function enqueueSegmentForDecode(segment) {
     sourceSamples,
     queuedAt: performance.now(),
   });
-  resetLiveSpeechBuffer();
+  clearLiveSpeechSamples();
   lastResult = `final 디코딩 대기 (${decodeQueue.length})`;
   renderResults();
   renderLayerStatus(true, 'final queued');
@@ -725,6 +789,10 @@ PATCHED_CLEAR_BLOCK = """clearBtn.onclick = function() {
   liveOfflineDecodeCount = 0;
   liveOfflineEmptyCount = 0;
   lastLiveOfflineDecodeAt = 0;
+  liveInputActive = false;
+  liveInputSilenceFrames = 0;
+  liveInputFrameCount = 0;
+  liveInputSpeechFrameCount = 0;
   decodeQueue = [];
   lowConfidenceRedecodeCount = 0;
   emptyFinalCount = 0;
@@ -819,10 +887,11 @@ VAD_DETECTED_BLOCK = """        if (vad.isDetected() && !printed) {
 """
 
 PATCHED_VAD_DETECTED_BLOCK = """        if (vad.isDetected()) {
-          appendLiveSpeechSamples(s);
           if (!printed) {
             printed = true;
-            lastResult = '음성 감지: 한글 디코딩 중';
+            if (lastResult === '') {
+              lastResult = '음성 감지: 한글 디코딩 중';
+            }
             renderLayerStatus(true, 'speech detected');
           }
         }
@@ -937,6 +1006,8 @@ PATCHED_STOP_BLOCK = """    stopBtn.onclick = function() {
       livePartialText = '';
       livePartialUpdatedAt = 0;
       resetLiveSpeechBuffer();
+      liveInputActive = false;
+      liveInputSilenceFrames = 0;
       resetOnlineStream();
       renderLayerStatus(true, 'stopped');
       console.log('recorder stopped');
@@ -951,6 +1022,7 @@ PATCHED_AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuf
       samples = downsampleBuffer(samples, expectedSampleRate);
       samples = preprocessSamples(samples);
       acceptOnlineSamples(samples);
+      acceptLiveInputSamples(samples);
       buffer.push(samples);
 """
 
