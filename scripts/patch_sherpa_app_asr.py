@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: queued decode latency metrics v5"
+PATCH_MARKER = "Codex patch: visible pipeline progress v6"
 
 CLEAR_BLOCK = """clearBtn.onclick = function() {
   resetSession();
@@ -15,12 +15,69 @@ CLEAR_BLOCK = """clearBtn.onclick = function() {
 
 """
 
+SET_STATUS_BLOCK = """Module.setStatus = function(status) {
+  console.log(`status ${status}`);
+  const statusElement = document.getElementById('status');
+  if (status == 'Running...') {
+    status = 'Model downloaded. Initializing recognizer...'
+    if (typeof setMultipleStepStates === 'function') {
+      setMultipleStepStates([
+        ['model', 'done', 'downloaded'],
+        ['runtime', 'active', 'initializing'],
+      ]);
+    }
+  }
+
+  const downloadMatch = status.match(/Downloading data... \\((\\d+)\\/(\\d+)\\)/);
+  if (downloadMatch) {
+    const downloaded = BigInt(downloadMatch[1]);
+    const total = BigInt(downloadMatch[2]);
+    const percent =
+        total === 0 ? 0.00 : Number((downloaded * 10000n) / total) / 100;
+    const downloadedMB = Number(downloaded) / (1024 * 1024);
+    const totalMB = Number(total) / (1024 * 1024);
+    status = `Downloading data... ${percent.toFixed(2)}% (${downloadedMB.toFixed(2)} MB/${
+        totalMB.toFixed(2)} MB)`;
+    if (typeof setStepState === 'function') {
+      setStepState('model', 'active', `${percent.toFixed(2)}%`);
+    }
+    console.log(`here ${status}`)
+  }
+
+  statusElement.textContent = status;
+  if (status === '') {
+    statusElement.style.display = 'none';
+    if (typeof setStepState === 'function') {
+      setStepState('runtime', 'done', 'ready');
+    }
+    // statusElement.parentNode.removeChild(statusElement);
+
+    document.querySelectorAll('.tab-content').forEach((tabContentElement) => {
+      tabContentElement.classList.remove('loading');
+    });
+  } else {
+    statusElement.style.display = 'block';
+    document.querySelectorAll('.tab-content').forEach((tabContentElement) => {
+      tabContentElement.classList.add('loading');
+    });
+  }
+};
+
+"""
+
 RUNTIME_BLOCK = """Module.onRuntimeInitialized = function() {
   console.log('inited!');
 
+  setMultipleStepStates([
+    ['model', 'done', 'loaded'],
+    ['runtime', 'done', 'initialized'],
+    ['recognizer', 'active', 'creating'],
+  ]);
   recognizer = createOnlineRecognizer(Module);
   console.log('recognizer is created!', recognizer);
+  setStepState('recognizer', 'done', 'ready');
   startBtn.disabled = !(mediaStream && recorder);
+  refreshReadyPipeline();
   renderLatencyMetrics();
 };
 
@@ -33,6 +90,10 @@ let isAudioGraphConnected = false;
 let pendingAudioChunks = [];
 let isDecodePumpScheduled = false;
 let latencyElement = null;
+let pipelineElement = null;
+let pipelineFillElement = null;
+let pipelineStatusElement = null;
+let pipelineStepListElement = null;
 let decodeCount = 0;
 let totalDecodeMs = 0;
 let lastDecodeMs = 0;
@@ -42,8 +103,214 @@ let maxQueueLength = 0;
 let droppedAudioChunks = 0;
 
 const maxPendingAudioChunks = 16;
+const pipelineSteps = [
+  {id: 'model', label: '모델'},
+  {id: 'runtime', label: '런타임'},
+  {id: 'mic', label: '마이크'},
+  {id: 'recognizer', label: '인식기'},
+  {id: 'recording', label: '녹음'},
+  {id: 'audio', label: '오디오'},
+  {id: 'queue', label: '큐'},
+  {id: 'decoding', label: '디코딩'},
+  {id: 'result', label: '결과'},
+  {id: 'stopped', label: '중지'},
+  {id: 'error', label: '오류'},
+];
+let pipelineState = createInitialPipelineState();
 
-// Codex patch: queued decode latency metrics v5.
+// Codex patch: visible pipeline progress v6.
+function createInitialPipelineState() {
+  const state = {};
+  for (const step of pipelineSteps) {
+    state[step.id] = {state: 'pending', detail: ''};
+  }
+  return state;
+}
+
+function ensurePipelineElement() {
+  if (pipelineElement != null) {
+    return pipelineElement;
+  }
+
+  const anchor = startBtn.parentNode.parentNode;
+  pipelineElement = document.createElement('section');
+  pipelineElement.id = 'pipelineProgress';
+  pipelineElement.style.cssText =
+      'margin: 0.9rem 0 1rem; text-align: left; border: 1px solid #dee2e6; ' +
+      'border-radius: 8px; padding: 0.75rem; background: #ffffff;';
+
+  const header = document.createElement('div');
+  header.style.cssText =
+      'display: flex; justify-content: space-between; gap: 1rem; ' +
+      'align-items: baseline; margin-bottom: 0.55rem;';
+
+  const title = document.createElement('strong');
+  title.textContent = '처리 단계';
+  title.style.cssText = 'font-size: 0.95rem; color: #212529;';
+
+  pipelineStatusElement = document.createElement('span');
+  pipelineStatusElement.id = 'pipelineStatusText';
+  pipelineStatusElement.style.cssText =
+      'font-size: 0.82rem; color: #495057; text-align: right;';
+
+  header.appendChild(title);
+  header.appendChild(pipelineStatusElement);
+
+  const track = document.createElement('div');
+  track.style.cssText =
+      'height: 8px; background: #e9ecef; border-radius: 999px; overflow: hidden;';
+
+  pipelineFillElement = document.createElement('div');
+  pipelineFillElement.id = 'pipelineProgressFill';
+  pipelineFillElement.style.cssText =
+      'height: 100%; width: 0%; background: #2f9e44; transition: width 120ms linear;';
+  track.appendChild(pipelineFillElement);
+
+  pipelineStepListElement = document.createElement('div');
+  pipelineStepListElement.id = 'pipelineStepList';
+  pipelineStepListElement.style.cssText =
+      'display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); ' +
+      'gap: 0.4rem; margin-top: 0.65rem;';
+
+  pipelineElement.appendChild(header);
+  pipelineElement.appendChild(track);
+  pipelineElement.appendChild(pipelineStepListElement);
+  anchor.insertAdjacentElement('afterend', pipelineElement);
+  renderPipeline();
+  return pipelineElement;
+}
+
+function getStepStyle(state) {
+  if (state == 'done') {
+    return 'border-color: #51cf66; background: #ebfbee; color: #2b8a3e;';
+  }
+  if (state == 'active') {
+    return 'border-color: #339af0; background: #e7f5ff; color: #1864ab;';
+  }
+  if (state == 'warn') {
+    return 'border-color: #fcc419; background: #fff9db; color: #9a6700;';
+  }
+  if (state == 'error') {
+    return 'border-color: #ff6b6b; background: #fff5f5; color: #c92a2a;';
+  }
+  return 'border-color: #dee2e6; background: #f8f9fa; color: #868e96;';
+}
+
+function getStateLabel(state) {
+  if (state == 'done') {
+    return '완료';
+  }
+  if (state == 'active') {
+    return '진행';
+  }
+  if (state == 'warn') {
+    return '주의';
+  }
+  if (state == 'error') {
+    return '오류';
+  }
+  return '대기';
+}
+
+function renderPipeline() {
+  ensurePipelineElement();
+
+  const doneCount =
+      pipelineSteps.filter((step) => pipelineState[step.id].state == 'done').length;
+  const activeCount =
+      pipelineSteps.filter((step) => pipelineState[step.id].state == 'active').length;
+  const effectiveCount = doneCount + activeCount * 0.35;
+  const progress =
+      Math.min(100, Math.round((effectiveCount / Math.max(pipelineSteps.length - 1, 1)) * 100));
+  pipelineFillElement.style.width = `${progress}%`;
+
+  const errorSteps = pipelineSteps.filter(
+      (step) => pipelineState[step.id].state == 'error');
+  const activeSteps = pipelineSteps.filter(
+      (step) => pipelineState[step.id].state == 'active' ||
+          pipelineState[step.id].state == 'warn');
+
+  if (errorSteps.length > 0) {
+    pipelineStatusElement.textContent =
+        `막힘: ${errorSteps.map((step) => step.label).join(', ')}`;
+  } else if (activeSteps.length > 0) {
+    pipelineStatusElement.textContent =
+        `진행 중: ${activeSteps.map((step) => step.label).join(', ')}`;
+  } else if (doneCount > 0) {
+    pipelineStatusElement.textContent = '대기 중';
+  } else {
+    pipelineStatusElement.textContent = '초기화 중';
+  }
+
+  pipelineStepListElement.replaceChildren();
+  for (const step of pipelineSteps) {
+    const stepState = pipelineState[step.id];
+    const item = document.createElement('div');
+    item.dataset.stepId = step.id;
+    item.dataset.stepState = stepState.state;
+    item.style.cssText =
+        'min-height: 54px; border: 1px solid; border-radius: 6px; padding: 0.45rem; ' +
+        'display: flex; flex-direction: column; justify-content: center; gap: 0.2rem; ' +
+        'font-size: 0.78rem; ' + getStepStyle(stepState.state);
+
+    const label = document.createElement('strong');
+    label.textContent = step.label;
+    label.style.cssText = 'font-size: 0.82rem;';
+
+    const stateLabel = document.createElement('span');
+    const detail = stepState.detail ? ` · ${stepState.detail}` : '';
+    stateLabel.textContent = `${getStateLabel(stepState.state)}${detail}`;
+    stateLabel.style.cssText = 'line-height: 1.25;';
+
+    item.appendChild(label);
+    item.appendChild(stateLabel);
+    pipelineStepListElement.appendChild(item);
+  }
+}
+
+function setStepState(stepId, state, detail = '') {
+  if (!pipelineState[stepId]) {
+    return;
+  }
+
+  pipelineState[stepId] = {state, detail};
+  renderPipeline();
+}
+
+function setMultipleStepStates(updates) {
+  for (const update of updates) {
+    const [stepId, state, detail = ''] = update;
+    if (!pipelineState[stepId]) {
+      continue;
+    }
+    pipelineState[stepId] = {state, detail};
+  }
+  renderPipeline();
+}
+
+function refreshReadyPipeline() {
+  const updates = [];
+  if (mediaStream && recorder) {
+    updates.push(['mic', 'done', 'ready']);
+  }
+  if (recognizer) {
+    updates.push(['recognizer', 'done', 'ready']);
+  }
+  if (updates.length > 0) {
+    setMultipleStepStates(updates);
+  }
+}
+
+function resetPipelineForReady() {
+  pipelineState = createInitialPipelineState();
+  setMultipleStepStates([
+    ['model', 'done', 'loaded'],
+    ['runtime', 'done', 'initialized'],
+    ['mic', mediaStream && recorder ? 'done' : 'active', mediaStream && recorder ? 'ready' : 'permission'],
+    ['recognizer', recognizer ? 'done' : 'active', recognizer ? 'ready' : 'creating'],
+  ]);
+}
+
 function renderResult() {
   textArea.value = getDisplayResult();
   textArea.scrollTop = textArea.scrollHeight;  // auto scroll
@@ -60,7 +327,7 @@ function ensureLatencyElement() {
       'margin-top: 0.75rem; text-align: left; font-size: 0.85rem; ' +
       'color: #495057; background: #f1f3f5; border-radius: 6px; ' +
       'padding: 0.5rem 0.75rem;';
-  startBtn.parentNode.parentNode.appendChild(latencyElement);
+  ensurePipelineElement().insertAdjacentElement('afterend', latencyElement);
   return latencyElement;
 }
 
@@ -141,8 +408,12 @@ function queueAudioSamples(samples) {
   if (pendingAudioChunks.length > maxPendingAudioChunks) {
     pendingAudioChunks.shift();
     droppedAudioChunks += 1;
+    setStepState('queue', 'warn', `dropped ${droppedAudioChunks}`);
   }
   maxQueueLength = Math.max(maxQueueLength, pendingAudioChunks.length);
+  if (droppedAudioChunks == 0) {
+    setStepState('queue', 'active', `${pendingAudioChunks.length} chunk`);
+  }
   scheduleDecodePump();
   renderLatencyMetrics();
 }
@@ -181,27 +452,44 @@ function processDecodeQueue() {
 
   if (!isRecording || !ensureRecognizerStream()) {
     pendingAudioChunks = [];
+    setMultipleStepStates([
+      ['queue', 'pending', ''],
+      ['decoding', 'pending', ''],
+    ]);
     renderLatencyMetrics();
     return;
   }
 
   const samples = drainAudioSamples();
   if (samples == null) {
+    setStepState('queue', 'pending', 'empty');
     renderLatencyMetrics();
     return;
   }
 
   const startedAt = performance.now();
+  setMultipleStepStates([
+    ['queue', pendingAudioChunks.length > 0 ? 'active' : 'done', `${pendingAudioChunks.length} left`],
+    ['decoding', 'active', `${Math.round(samples.length / expectedSampleRate * 1000)} ms audio`],
+  ]);
   processSamples(samples);
   lastDecodeMs = performance.now() - startedAt;
   lastAudioMs = samples.length / expectedSampleRate * 1000;
   decodeCount += 1;
   totalDecodeMs += lastDecodeMs;
   maxDecodeMs = Math.max(maxDecodeMs, lastDecodeMs);
+  const realtimeRatio =
+      lastAudioMs == 0 ? 0 : lastDecodeMs / Math.max(lastAudioMs, 1);
+  setStepState(
+      'decoding',
+      realtimeRatio > 1 ? 'warn' : 'done',
+      `${lastDecodeMs.toFixed(0)} ms / RT ${realtimeRatio.toFixed(2)}x`);
   renderLatencyMetrics();
 
   if (isRecording && pendingAudioChunks.length > 0) {
     scheduleDecodePump();
+  } else if (isRecording) {
+    setStepState('queue', 'pending', 'waiting');
   }
 }
 
@@ -225,11 +513,13 @@ function processSamples(samples) {
 
   if (result.length > 0 && lastResult != result) {
     lastResult = result;
+    setStepState('result', 'active', 'partial');
   }
 
   if (isEndpoint) {
     flushLastResult();
     resetRecognizerStream();
+    setStepState('result', 'done', 'endpoint');
   }
 
   renderResult();
@@ -250,6 +540,7 @@ function recordSamples(samples) {
 
   leftchannel.push(buf);
   recordingLength += samples.length;
+  setStepState('audio', 'active', `${Math.round(samples.length / expectedSampleRate * 1000)} ms`);
 }
 
 function resetSession() {
@@ -262,13 +553,24 @@ function resetSession() {
   stopBtn.disabled = true;
   startBtn.disabled = !recognizer;
   resetLatencyState();
+  resetPipelineForReady();
   renderResult();
 }
+
+setMultipleStepStates([
+  ['model', 'active', 'loading'],
+  ['mic', 'active', 'permission'],
+]);
 
 """
 
 RECORDER_BLOCK = """    console.log('recorder', recorder);
     startBtn.disabled = !recognizer;
+    setMultipleStepStates([
+      ['mic', 'done', 'ready'],
+      ['audio', 'pending', 'waiting'],
+    ]);
+    refreshReadyPipeline();
     renderLatencyMetrics();
 
     recorder.onaudioprocess = function(e) {
@@ -287,14 +589,23 @@ RECORDER_BLOCK = """    console.log('recorder', recorder);
 
 START_BLOCK = """    startBtn.onclick = async function() {
       if (isRecording || !recognizer || !mediaStream || !recorder) {
+        setMultipleStepStates([
+          ['recognizer', recognizer ? 'done' : 'active', recognizer ? 'ready' : 'waiting'],
+          ['mic', mediaStream && recorder ? 'done' : 'active', mediaStream && recorder ? 'ready' : 'waiting'],
+        ]);
         return;
       }
 
       if (audioCtx && audioCtx.state === 'suspended') {
+        setStepState('audio', 'active', 'resuming context');
         await audioCtx.resume();
       }
 
       if (!connectAudioGraph()) {
+        setMultipleStepStates([
+          ['audio', 'error', 'graph connect failed'],
+          ['error', 'active', 'audio graph'],
+        ]);
         return;
       }
 
@@ -304,6 +615,15 @@ START_BLOCK = """    startBtn.onclick = async function() {
       leftchannel = [];
       recordingLength = 0;
       resetLatencyState();
+      setMultipleStepStates([
+        ['recording', 'active', 'listening'],
+        ['audio', 'active', 'waiting input'],
+        ['queue', 'pending', 'waiting'],
+        ['decoding', 'pending', 'waiting'],
+        ['result', 'pending', 'waiting'],
+        ['stopped', 'pending', ''],
+        ['error', 'pending', ''],
+      ]);
 
       isRecording = true;
       console.log('recorder started');
@@ -327,6 +647,13 @@ STOP_BLOCK = """    stopBtn.onclick = function() {
       resetRecognizerStream();
       renderResult();
       renderLatencyMetrics();
+      setMultipleStepStates([
+        ['recording', 'done', 'stopped'],
+        ['audio', 'done', 'flushed'],
+        ['queue', 'pending', 'cleared'],
+        ['decoding', 'done', 'idle'],
+        ['stopped', 'done', 'saved wav'],
+      ]);
 
       startBtn.style.background = '';
       startBtn.style.color = '';
@@ -382,6 +709,16 @@ STOP_BLOCK = """    stopBtn.onclick = function() {
 
 """
 
+ERROR_BLOCK = """  let onError = function(err) {
+    console.log('The following error occurred: ' + err);
+    setMultipleStepStates([
+      ['mic', 'error', err && err.name ? err.name : 'permission failed'],
+      ['error', 'active', 'microphone'],
+    ]);
+  };
+
+"""
+
 
 def parse_args() -> argparse.Namespace:
     """Parse command line arguments."""
@@ -417,6 +754,12 @@ def patch_app_asr(path: Path) -> bool:
     )
     text = replace_between(
         text,
+        "Module.setStatus = function(status) {",
+        "Module.onRuntimeInitialized",
+        SET_STATUS_BLOCK,
+    )
+    text = replace_between(
+        text,
         "Module.onRuntimeInitialized = function() {",
         "let audioCtx;",
         RUNTIME_BLOCK,
@@ -444,6 +787,12 @@ def patch_app_asr(path: Path) -> bool:
         "    stopBtn.onclick",
         "  };\n\n  let onError",
         STOP_BLOCK,
+    )
+    text = replace_between(
+        text,
+        "  let onError = function(err) {",
+        "  navigator.mediaDevices.getUserMedia",
+        ERROR_BLOCK,
     )
 
     path.write_text(text, encoding="utf-8")
