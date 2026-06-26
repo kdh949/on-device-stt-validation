@@ -16,6 +16,7 @@
 - [x] 진행 단계 표시와 정적 서버 캐시 무효화 구현
 - [x] endpoint 독립 로컬 구간화로 다음 발화 준비 개선
 - [x] 실시간 partial transcript 표시 개선
+- [x] 정확도 우선 VAD 구간 final transcript 생성 구현
 
 ## 완료 기록
 
@@ -31,3 +32,4 @@
 | 진행 단계 표시/캐시 보완 | `feat: sherpa-onnx 진행 단계 표시 구현` | `npm run verify`, 브라우저 단계 UI 확인 |
 | endpoint 독립 구간화 보완 | `feat: sherpa-onnx 연속 발화 구간화 구현` | `npm run verify`, JS 문법 검사 통과 |
 | 실시간 partial 표시 보완 | `feat: sherpa-onnx 실시간 transcript 표시 구현` | `npm run verify`, JS 문법 검사 통과 |
+| 정확도 우선 final 보완 | `feat: sherpa-onnx 정확도 우선 인식 흐름 구현` | `npm run verify`, 브라우저 초기화 확인 |

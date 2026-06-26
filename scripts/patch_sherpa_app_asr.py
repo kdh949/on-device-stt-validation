@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: realtime partial transcript v8"
+PATCH_MARKER = "Codex patch: accuracy first segment finalization v11"
 
 CLEAR_BLOCK = """clearBtn.onclick = function() {
   resetSession();
@@ -73,8 +73,12 @@ RUNTIME_BLOCK = """Module.onRuntimeInitialized = function() {
     ['runtime', 'done', 'initialized'],
     ['recognizer', 'active', 'creating'],
   ]);
-  recognizer = createOnlineRecognizer(Module);
+  recognizer = createOnlineRecognizer(Module, createAccuracyRecognizerConfig());
   console.log('recognizer is created!', recognizer);
+  window.sherpaCodexDebug = {
+    patch: 'accuracy first segment finalization v11',
+    recognizerConfig: recognizer.config,
+  };
   setStepState('recognizer', 'done', 'ready');
   startBtn.disabled = !(mediaStream && recorder);
   refreshReadyPipeline();
@@ -109,10 +113,25 @@ let partialUpdateCount = 0;
 let emptyResultCount = 0;
 let lastResultAgeMs = 0;
 let lastPartialAt = 0;
+let noiseFloorDb = -70;
+let effectiveSpeechThresholdDb = -55;
+let isSegmentActive = false;
+let preSpeechChunks = [];
+let activeSegmentChunks = [];
+let pendingFinalSegments = [];
+let isFinalDecodeScheduled = false;
+let finalDecodeCount = 0;
+let lastFinalDecodeMs = 0;
+let maxFinalDecodeMs = 0;
 
 const maxPendingAudioChunks = 16;
-const localSpeechThresholdDb = -48;
-const softSegmentSilenceMs = 550;
+const minSpeechThresholdDb = -55;
+const speechMarginDb = 14;
+const softSegmentSilenceMs = 800;
+const maxPreSpeechMs = 320;
+const finalTailPaddingMs = 800;
+const finalLeftPaddingMs = 200;
+const minSegmentAudioMs = 280;
 const pipelineSteps = [
   {id: 'model', label: '모델'},
   {id: 'runtime', label: '런타임'},
@@ -129,7 +148,7 @@ const pipelineSteps = [
 ];
 let pipelineState = createInitialPipelineState();
 
-// Codex patch: realtime partial transcript v8.
+// Codex patch: accuracy first segment finalization v11.
 function createInitialPipelineState() {
   const state = {};
   for (const step of pipelineSteps) {
@@ -327,6 +346,61 @@ function renderResult() {
   textArea.scrollTop = textArea.scrollHeight;  // auto scroll
 }
 
+function getRecognizerThreadCount() {
+  const hardwareConcurrency = navigator.hardwareConcurrency || 1;
+  return Math.max(1, Math.min(4, Math.floor(hardwareConcurrency / 2) || 1));
+}
+
+function createAccuracyRecognizerConfig() {
+  return {
+    featConfig: {
+      sampleRate: expectedSampleRate,
+      featureDim: 80,
+    },
+    modelConfig: {
+      transducer: {
+        encoder: './encoder.onnx',
+        decoder: './decoder.onnx',
+        joiner: './joiner.onnx',
+      },
+      paraformer: {
+        encoder: '',
+        decoder: '',
+      },
+      zipformer2Ctc: {
+        model: '',
+      },
+      nemoCtc: {
+        model: '',
+      },
+      toneCtc: {
+        model: '',
+      },
+      tokens: './tokens.txt',
+      numThreads: getRecognizerThreadCount(),
+      provider: 'cpu',
+      debug: 0,
+      modelType: '',
+      modelingUnit: 'cjkchar',
+      bpeVocab: '',
+    },
+    decodingMethod: 'modified_beam_search',
+    maxActivePaths: 4,
+    enableEndpoint: 1,
+    rule1MinTrailingSilence: 2.4,
+    rule2MinTrailingSilence: 1.2,
+    rule3MinUtteranceLength: 20,
+    hotwordsFile: '',
+    hotwordsScore: 1.5,
+    ctcFstDecoderConfig: {
+      graph: '',
+      maxActive: 3000,
+    },
+    ruleFsts: '',
+    ruleFars: '',
+  };
+}
+
 function ensureLatencyElement() {
   if (latencyElement != null) {
     return latencyElement;
@@ -360,7 +434,11 @@ function renderLatencyMetrics() {
       `segments ${segmentCount}, ` +
       `partials ${partialUpdateCount}, ` +
       `empty ${emptyResultCount}, ` +
-      `last partial ${lastResultAgeMs.toFixed(0)} ms`;
+      `last partial ${lastResultAgeMs.toFixed(0)} ms, ` +
+      `noise ${noiseFloorDb.toFixed(0)} dB, ` +
+      `threshold ${effectiveSpeechThresholdDb.toFixed(0)} dB, ` +
+      `final ${lastFinalDecodeMs.toFixed(0)} ms/${finalDecodeCount}, ` +
+      `final queue ${pendingFinalSegments.length}`;
 }
 
 function resetLatencyState() {
@@ -381,6 +459,16 @@ function resetLatencyState() {
   emptyResultCount = 0;
   lastResultAgeMs = 0;
   lastPartialAt = 0;
+  noiseFloorDb = -70;
+  effectiveSpeechThresholdDb = -55;
+  isSegmentActive = false;
+  preSpeechChunks = [];
+  activeSegmentChunks = [];
+  pendingFinalSegments = [];
+  isFinalDecodeScheduled = false;
+  finalDecodeCount = 0;
+  lastFinalDecodeMs = 0;
+  maxFinalDecodeMs = 0;
   renderLatencyMetrics();
 }
 
@@ -439,34 +527,60 @@ function calculateAudioDb(samples) {
   return 20 * Math.log10(Math.max(rms, 0.00001));
 }
 
+function getChunksDurationMs(chunks) {
+  const sampleCount = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  return sampleCount / expectedSampleRate * 1000;
+}
+
+function appendLimitedPreSpeech(samples) {
+  preSpeechChunks.push(new Float32Array(samples));
+  while (getChunksDurationMs(preSpeechChunks) > maxPreSpeechMs) {
+    preSpeechChunks.shift();
+  }
+}
+
+function flattenFloat32Chunks(chunks) {
+  const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const samples = new Float32Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    samples.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return samples;
+}
+
+function makeSilence(durationMs) {
+  return new Float32Array(Math.round(expectedSampleRate * durationMs / 1000));
+}
+
 function updateAudioActivity(samples) {
   currentInputDb = calculateAudioDb(samples);
   const now = performance.now();
-  if (currentInputDb >= localSpeechThresholdDb) {
+  effectiveSpeechThresholdDb =
+      Math.max(minSpeechThresholdDb, noiseFloorDb + speechMarginDb);
+  const isSpeech = currentInputDb >= effectiveSpeechThresholdDb;
+
+  if (isSpeech) {
     lastSpeechAt = now;
     currentSilenceMs = 0;
-    setStepState('audio', 'active', `${currentInputDb.toFixed(0)} dB`);
-    return;
+    setStepState(
+        'audio',
+        'active',
+        `${currentInputDb.toFixed(0)} dB / threshold ${effectiveSpeechThresholdDb.toFixed(0)}`);
+    return true;
   }
 
+  if (!isSegmentActive) {
+    noiseFloorDb = noiseFloorDb * 0.96 + currentInputDb * 0.04;
+  }
   currentSilenceMs = lastSpeechAt == 0 ? 0 : now - lastSpeechAt;
   const state = currentSilenceMs >= softSegmentSilenceMs ? 'done' : 'active';
   setStepState(
       'audio',
       state,
       `${currentInputDb.toFixed(0)} dB / silence ${currentSilenceMs.toFixed(0)} ms`);
-}
-
-function finalizeSegment(reason) {
-  flushLastResult();
-  resetRecognizerStream();
-  segmentCount += 1;
-  lastResultAgeMs = 0;
-  lastPartialAt = 0;
-  setMultipleStepStates([
-    ['segment', 'done', `${reason} #${segmentCount}`],
-    ['recognizer', 'done', 'ready'],
-  ]);
+  return false;
 }
 
 function updateLiveResult(reason) {
@@ -489,6 +603,126 @@ function updateLiveResult(reason) {
     renderResult();
   }
   return result;
+}
+
+function decodeFinalSegment(samples) {
+  if (samples.length < expectedSampleRate * minSegmentAudioMs / 1000) {
+    return '';
+  }
+
+  const stream = recognizer.createStream();
+  const startedAt = performance.now();
+  stream.acceptWaveform(expectedSampleRate, makeSilence(finalLeftPaddingMs));
+  stream.acceptWaveform(expectedSampleRate, samples);
+  stream.acceptWaveform(expectedSampleRate, makeSilence(finalTailPaddingMs));
+  if (typeof stream.inputFinished === 'function') {
+    stream.inputFinished();
+  }
+
+  while (recognizer.isReady(stream)) {
+    recognizer.decode(stream);
+  }
+
+  const text = recognizer.getResult(stream).text;
+  lastFinalDecodeMs = performance.now() - startedAt;
+  maxFinalDecodeMs = Math.max(maxFinalDecodeMs, lastFinalDecodeMs);
+  finalDecodeCount += 1;
+  if (typeof stream.free === 'function') {
+    stream.free();
+  }
+  return text;
+}
+
+function commitFinalText(text, fallbackText, reason) {
+  const finalText = text.trim().length > 0 ? text.trim() : fallbackText.trim();
+  if (finalText.length > 0) {
+    resultList.push(finalText);
+  }
+
+  lastResult = '';
+  segmentCount += 1;
+  lastResultAgeMs = 0;
+  lastPartialAt = 0;
+  setMultipleStepStates([
+    ['result', finalText.length > 0 ? 'done' : 'pending', reason],
+    ['segment', 'done', `${reason} #${segmentCount}`],
+    ['recognizer', 'done', 'ready'],
+  ]);
+  renderResult();
+}
+
+function scheduleFinalDecode() {
+  if (isFinalDecodeScheduled) {
+    return;
+  }
+
+  isFinalDecodeScheduled = true;
+  setTimeout(processFinalDecodeQueue, 0);
+}
+
+function processFinalDecodeQueue() {
+  isFinalDecodeScheduled = false;
+  const segment = pendingFinalSegments.shift();
+  if (segment == null) {
+    renderLatencyMetrics();
+    return;
+  }
+
+  setStepState('segment', 'active', `finalizing ${segment.reason}`);
+  const finalText = decodeFinalSegment(segment.samples);
+  commitFinalText(finalText, segment.fallbackText, segment.reason);
+
+  if (pendingFinalSegments.length > 0) {
+    scheduleFinalDecode();
+  }
+  renderLatencyMetrics();
+}
+
+function queueFinalSegment(reason) {
+  const segmentSamples = flattenFloat32Chunks(activeSegmentChunks);
+  const fallbackText = lastResult;
+  activeSegmentChunks = [];
+  preSpeechChunks = [];
+  isSegmentActive = false;
+  resetRecognizerStream();
+  pendingFinalSegments.push({samples: segmentSamples, fallbackText, reason});
+  setStepState('segment', 'active', `queued ${reason}`);
+  scheduleFinalDecode();
+  renderLatencyMetrics();
+}
+
+function finalizeOpenSegment(reason) {
+  if (activeSegmentChunks.length > 0) {
+    queueFinalSegment(reason);
+    return;
+  }
+
+  if (lastResult.length > 0) {
+    commitFinalText('', lastResult, reason);
+  }
+}
+
+function collectSegmentSamples(samples, isSpeech) {
+  const copy = new Float32Array(samples);
+  if (isSpeech) {
+    if (!isSegmentActive) {
+      activeSegmentChunks = preSpeechChunks.splice(0);
+      isSegmentActive = true;
+      setStepState('segment', 'active', 'speech started');
+    }
+    activeSegmentChunks.push(copy);
+    return;
+  }
+
+  if (isSegmentActive) {
+    activeSegmentChunks.push(copy);
+    if (currentSilenceMs >= softSegmentSilenceMs) {
+      queueFinalSegment('local vad');
+    }
+    return;
+  }
+
+  appendLimitedPreSpeech(samples);
 }
 
 function queueAudioSamples(samples) {
@@ -592,22 +826,24 @@ function processSamples(samples) {
     result = updateLiveResult('tail');
   }
 
-  const shouldSoftSegment =
-      !isEndpoint && lastResult.length > 0 && currentSilenceMs >= softSegmentSilenceMs;
-  if ((isEndpoint && lastResult.length > 0) || shouldSoftSegment) {
-    const reason = isEndpoint ? 'endpoint' : 'local silence';
-    finalizeSegment(reason);
-    setStepState('result', 'done', reason);
-  } else if (isEndpoint) {
-    resetRecognizerStream();
-    setStepState('segment', 'done', 'endpoint empty');
+  if (isEndpoint) {
+    if (isSegmentActive && activeSegmentChunks.length > 0) {
+      queueFinalSegment('endpoint');
+    } else if (result.length > 0) {
+      commitFinalText('', result, 'endpoint fallback');
+      resetRecognizerStream();
+    } else {
+      resetRecognizerStream();
+      setStepState('segment', 'done', 'endpoint empty');
+    }
   }
 
   renderResult();
 }
 
 function recordSamples(samples) {
-  updateAudioActivity(samples);
+  const isSpeech = updateAudioActivity(samples);
+  collectSegmentSamples(samples, isSpeech);
 
   let buf = new Int16Array(samples.length);
   for (var i = 0; i < samples.length; ++i) {
@@ -726,7 +962,7 @@ STOP_BLOCK = """    stopBtn.onclick = function() {
 
       isRecording = false;
       pendingAudioChunks = [];
-      flushLastResult();
+      finalizeOpenSegment('stop');
       resetRecognizerStream();
       renderResult();
       renderLatencyMetrics();
