@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR recognizer input diagnostics v10"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR greedy offline recognizer v11"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -140,7 +140,7 @@ const liveInputMinRms = 0.006;
 const liveInputMinPeak = 0.035;
 const liveInputSilenceHoldFrames = 8;
 
-// Codex patch: Korean VAD-ASR recognizer input diagnostics v10.
+// Codex patch: Korean VAD-ASR greedy offline recognizer v11.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -871,15 +871,14 @@ RECOGNIZER_CONFIG_BLOCK = """  let config = {
 """
 
 PATCHED_RECOGNIZER_CONFIG_BLOCK = """  let config = {
-    decodingMethod: 'modified_beam_search',
-    maxActivePaths: 8,
+    decodingMethod: 'greedy_search',
+    maxActivePaths: 4,
     modelConfig: {
       debug: 0,
       tokens: './tokens.txt',
-      numThreads: getWorkerThreadCount(),
-      modelingUnit: fileExists('sherpa-onnx-zipformer-korean-2024-06-24/bpe.model') == 1 ? 'bpe' : 'cjkchar',
-      bpeVocab: fileExists('sherpa-onnx-zipformer-korean-2024-06-24/bpe.model') == 1 ?
-          './sherpa-onnx-zipformer-korean-2024-06-24/bpe.model' : '',
+      numThreads: 1,
+      modelingUnit: fileExists('bpe.model') == 1 ? 'bpe' : 'cjkchar',
+      bpeVocab: fileExists('bpe.model') == 1 ? './bpe.model' : '',
     },
   };
 """
