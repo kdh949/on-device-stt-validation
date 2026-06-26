@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR accuracy tuned v12"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR full utterance buffer v13"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -97,6 +97,8 @@ let liveOfflineEmptyCount = 0;
 let lastLiveOfflineDecodeAt = 0;
 let liveSpeechGeneration = 0;
 let liveSpeechClearAfterDecode = false;
+let preSpeechChunks = [];
+let preSpeechSampleCount = 0;
 let liveInputActive = false;
 let liveInputSilenceFrames = 0;
 let liveInputFrameCount = 0;
@@ -141,7 +143,10 @@ const liveInputMinRms = 0.004;
 const liveInputMinPeak = 0.025;
 const liveInputSilenceHoldFrames = 12;
 
-// Codex patch: Korean VAD-ASR accuracy tuned v12.
+const preSpeechMaxSamples = Math.round(0.80 * expectedSampleRate);
+const finalLiveMinExtraSamples = Math.round(0.20 * expectedSampleRate);
+
+// Codex patch: Korean VAD-ASR full utterance buffer v13.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -273,6 +278,8 @@ function renderLayerStatus(force, detail = '') {
   const outputDb = rmsToDb(audioPreprocessStats.outputRms);
   const peakDb = rmsToDb(audioPreprocessStats.inputPeak);
   const noiseDb = rmsToDb(audioPreprocessStats.noiseFloorRms);
+  const preSpeechSeconds = preSpeechSampleCount / expectedSampleRate;
+  const liveSpeechSeconds = liveSpeechSampleCount / expectedSampleRate;
   const stateText = detail.length > 0 ? `${detail} · ` : '';
   element.textContent =
       `${stateText}lang ${getRecognitionLanguage()} · 전처리 ${inputDb.toFixed(0)}→${outputDb.toFixed(0)} dB ` +
@@ -284,6 +291,7 @@ function renderLayerStatus(force, detail = '') {
       `live ${liveOfflineDecodeCount}/${liveOfflineEmptyCount}, ` +
       `segments ${finalSegmentCount}, resets ${vadResetCount}, errors ${decodeErrorCount}, ` +
       `input ${liveInputSpeechFrameCount}/${liveInputFrameCount}, ` +
+      `speechbuf pre ${preSpeechSeconds.toFixed(1)}s/live ${liveSpeechSeconds.toFixed(1)}s, ` +
       `rec ${recorderState}, audioFrames ${audioProcessFrameCount}, track ${mediaTrackState}, ` +
       `dropped ${droppedDecodeSegments}`;
   lastLayerStatusRenderAt = now;
@@ -508,6 +516,8 @@ function acceptOnlineSamples(samples) {
 function resetLiveSpeechBuffer() {
   liveSpeechChunks = [];
   liveSpeechSampleCount = 0;
+  preSpeechChunks = [];
+  preSpeechSampleCount = 0;
   liveOfflineDecodePending = false;
   liveSpeechClearAfterDecode = false;
   liveSpeechGeneration += 1;
@@ -520,6 +530,11 @@ function clearLiveSpeechSamples() {
   liveSpeechClearAfterDecode = false;
 }
 
+function clearPreSpeechSamples() {
+  preSpeechChunks = [];
+  preSpeechSampleCount = 0;
+}
+
 function collectLiveSpeechSamples() {
   const output = new Float32Array(liveSpeechSampleCount);
   let offset = 0;
@@ -530,6 +545,40 @@ function collectLiveSpeechSamples() {
   return output;
 }
 
+function trimLiveSpeechBuffer() {
+  while (liveSpeechSampleCount > liveOfflinePartialMaxSamples &&
+         liveSpeechChunks.length > 1) {
+    const removed = liveSpeechChunks.shift();
+    liveSpeechSampleCount -= removed.length;
+  }
+}
+
+function appendPreSpeechSamples(samples) {
+  if (samples.length === 0) {
+    return;
+  }
+
+  preSpeechChunks.push(new Float32Array(samples));
+  preSpeechSampleCount += samples.length;
+  while (preSpeechSampleCount > preSpeechMaxSamples &&
+         preSpeechChunks.length > 1) {
+    const removed = preSpeechChunks.shift();
+    preSpeechSampleCount -= removed.length;
+  }
+}
+
+function movePreSpeechIntoLiveSpeech() {
+  if (preSpeechSampleCount === 0) {
+    return;
+  }
+
+  const preChunks = preSpeechChunks.map(chunk => new Float32Array(chunk));
+  liveSpeechChunks = preChunks.concat(liveSpeechChunks);
+  liveSpeechSampleCount += preSpeechSampleCount;
+  clearPreSpeechSamples();
+  trimLiveSpeechBuffer();
+}
+
 function appendLiveSpeechSamples(samples) {
   if (!recognizer || samples.length === 0) {
     return;
@@ -537,11 +586,7 @@ function appendLiveSpeechSamples(samples) {
 
   liveSpeechChunks.push(new Float32Array(samples));
   liveSpeechSampleCount += samples.length;
-  while (liveSpeechSampleCount > liveOfflinePartialMaxSamples &&
-         liveSpeechChunks.length > 1) {
-    const removed = liveSpeechChunks.shift();
-    liveSpeechSampleCount -= removed.length;
-  }
+  trimLiveSpeechBuffer();
   scheduleLiveOfflinePartial(false);
 }
 
@@ -562,6 +607,9 @@ function acceptLiveInputSamples(rawSamples, asrSamples) {
       renderLayerStatus(true, 'recognizer not ready');
       return;
     }
+    if (!liveInputActive) {
+      movePreSpeechIntoLiveSpeech();
+    }
     liveInputActive = true;
     liveInputSilenceFrames = 0;
     appendLiveSpeechSamples(asrSamples);
@@ -573,6 +621,7 @@ function acceptLiveInputSamples(rawSamples, asrSamples) {
   }
 
   if (!liveInputActive) {
+    appendPreSpeechSamples(asrSamples);
     return;
   }
 
@@ -659,6 +708,29 @@ function copySegmentSamples(segment) {
   return padSamples(segment.samples, leftPaddingSamples, tailPaddingSamples);
 }
 
+function chooseFinalDecodeSamples(vadSamples) {
+  const liveSamples = collectLiveSpeechSamples();
+  const liveHasRealContext =
+      liveSamples.length >= Math.max(minDecodeSamples, vadSamples.length + finalLiveMinExtraSamples) ||
+      liveSamples.length > vadSamples.length * 1.15;
+
+  if (liveHasRealContext) {
+    return {
+      samples: liveSamples,
+      sourceKind: 'live-buffer',
+      liveDurationSeconds: liveSamples.length / expectedSampleRate,
+      vadDurationSeconds: vadSamples.length / expectedSampleRate,
+    };
+  }
+
+  return {
+    samples: vadSamples,
+    sourceKind: 'vad-segment',
+    liveDurationSeconds: liveSamples.length / expectedSampleRate,
+    vadDurationSeconds: vadSamples.length / expectedSampleRate,
+  };
+}
+
 function enqueueSegmentForDecode(segment) {
   if (!recognizer) {
     return;
@@ -669,12 +741,18 @@ function enqueueSegmentForDecode(segment) {
     droppedDecodeSegments += 1;
   }
 
-  const sourceSamples = new Float32Array(segment.samples);
+  const vadSamples = new Float32Array(segment.samples);
+  const finalInput = chooseFinalDecodeSamples(vadSamples);
+  const sourceSamples = finalInput.samples;
   finalSegmentCount += 1;
   resetOnlineStream();
   decodeQueue.push({
     samples: padSamples(sourceSamples, leftPaddingSamples, tailPaddingSamples),
     sourceSamples,
+    sourceKind: finalInput.sourceKind,
+    liveDurationSeconds: finalInput.liveDurationSeconds,
+    vadDurationSeconds: finalInput.vadDurationSeconds,
+    rawDurationSeconds: sourceSamples.length / expectedSampleRate,
     queuedAt: performance.now(),
   });
   resetLiveSpeechBuffer();
@@ -711,7 +789,8 @@ function pumpDecodeQueue() {
     let decoded = decodeOfflineSamples(item.samples);
     let usedRedecode = false;
 
-    const duration = item.samples.length / expectedSampleRate;
+    const duration =
+        item.rawDurationSeconds || item.sourceSamples.length / expectedSampleRate;
     if (isLowConfidenceResult(decoded.text, duration)) {
       usedRedecode = true;
       lowConfidenceRedecodeCount += 1;
@@ -742,6 +821,13 @@ function pumpDecodeQueue() {
     const queuedMs = startedAt - item.queuedAt;
     const realtimeRatio = decodeMs / Math.max(duration * 1000, 1);
     let line = `Duration: ${duration.toFixed(3)} seconds`;
+    if (item.sourceKind) {
+      line += `. Source: ${item.sourceKind}`;
+      if (typeof item.vadDurationSeconds === 'number' &&
+          typeof item.liveDurationSeconds === 'number') {
+        line += ` (vad ${item.vadDurationSeconds.toFixed(2)}s, live ${item.liveDurationSeconds.toFixed(2)}s)`;
+      }
+    }
     if (text !== '') {
       line += `. Result: ${text}`;
     }
