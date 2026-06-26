@@ -11,6 +11,7 @@
 - [x] WASM pthread 실행을 위한 cross-origin isolation 정적 서버 구현
 - [x] Clear 이후 다시 Start 가능한 녹음 상태 초기화 패치 구현
 - [x] 연속 발화 인식을 위한 recognizer stream 재생성 패치 구현
+- [x] 라이브 마이크 인식을 위한 recognizer stream 재사용 패치 구현
 
 ## 완료 기록
 
@@ -21,3 +22,4 @@
 | WASM 정적 서버 보완 | `feat: sherpa-onnx WASM 격리 헤더 서버 구현` | `npm run verify`, 브라우저 응답 헤더 확인 |
 | Clear 이후 재시작 보완 | `feat: sherpa-onnx 녹음 재시작 안정화 구현` | `npm run verify`, 브라우저 Clear 후 Start 활성 상태 확인 |
 | 연속 인식 보완 | `feat: sherpa-onnx 연속 인식 스트림 재생성 구현` | `npm run verify`, 브라우저 런타임 초기화 확인 |
+| stream 재사용 보완 | `feat: sherpa-onnx 라이브 인식 스트림 재사용 구현` | `npm run verify`, JS 문법 검사 통과 |

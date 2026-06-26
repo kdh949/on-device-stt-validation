@@ -7,103 +7,70 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: stable repeated recording after clear v3"
-LEGACY_PATCH_MARKERS = [
-    "Codex patch: stable repeated recording after clear v2.",
-    "Codex patch: stable repeated recording after clear.",
-]
+PATCH_MARKER = "Codex patch: stable repeated recording after clear v4"
 
-CLEAR_OLD = """clearBtn.onclick = function() {
-  resultList = [];
-  textArea.value = getDisplayResult();
-  textArea.scrollTop = textArea.scrollHeight;  // auto scroll
-};
-"""
-
-CLEAR_NEW = """clearBtn.onclick = function() {
+CLEAR_BLOCK = """clearBtn.onclick = function() {
   resetSession();
 };
+
 """
 
-RUNTIME_OLD = """Module.onRuntimeInitialized = function() {
-  console.log('inited!');
-
-  startBtn.disabled = false;
-
-  recognizer = createOnlineRecognizer(Module);
-  console.log('recognizer is created!', recognizer);
-};
-"""
-
-RUNTIME_NEW = """Module.onRuntimeInitialized = function() {
+RUNTIME_BLOCK = """Module.onRuntimeInitialized = function() {
   console.log('inited!');
 
   recognizer = createOnlineRecognizer(Module);
   console.log('recognizer is created!', recognizer);
-  startBtn.disabled = false;
+  startBtn.disabled = !(mediaStream && recorder);
 };
+
 """
 
-STATE_OLD = """let recognizer = null;
-let recognizer_stream = null;
-"""
-
-STATE_NEW = """let recognizer = null;
+STATE_BLOCK = """let recognizer = null;
 let recognizer_stream = null;
 let isRecording = false;
+let isAudioGraphConnected = false;
 
-// Codex patch: stable repeated recording after clear v3.
+// Codex patch: stable repeated recording after clear v4.
 function renderResult() {
   textArea.value = getDisplayResult();
   textArea.scrollTop = textArea.scrollHeight;  // auto scroll
 }
 
-function disconnectAudioGraph() {
-  if (recorder != null) {
-    try {
-      recorder.disconnect();
-    } catch (e) {
-      console.log('recorder disconnect skipped', e);
-    }
+function ensureRecognizerStream() {
+  if (recognizer_stream == null && recognizer != null) {
+    recognizer_stream = recognizer.createStream();
   }
-
-  if (mediaStream != null) {
-    try {
-      mediaStream.disconnect();
-    } catch (e) {
-      console.log('media stream disconnect skipped', e);
-    }
-  }
+  return recognizer_stream != null;
 }
 
 function resetRecognizerStream() {
-  if (recognizer_stream != null) {
+  if (recognizer_stream != null && recognizer != null) {
     try {
-      recognizer_stream.free();
+      recognizer.reset(recognizer_stream);
     } catch (e) {
-      console.log('recognizer stream free skipped', e);
+      console.log('recognizer reset failed', e);
     }
   }
-  recognizer_stream = null;
 }
 
-function flushRecognizerStream() {
-  if (recognizer_stream == null || recognizer == null) {
-    return;
+function connectAudioGraph() {
+  if (isAudioGraphConnected) {
+    return true;
+  }
+
+  if (mediaStream == null || recorder == null || audioCtx == null) {
+    return false;
   }
 
   try {
-    recognizer_stream.inputFinished();
-    while (recognizer.isReady(recognizer_stream)) {
-      recognizer.decode(recognizer_stream);
-    }
-    const result = recognizer.getResult(recognizer_stream).text;
-    if (result.length > 0 && lastResult != result) {
-      lastResult = result;
-    }
-    flushLastResult();
+    mediaStream.connect(recorder);
+    recorder.connect(audioCtx.destination);
+    isAudioGraphConnected = true;
+    return true;
   } catch (e) {
-    console.log('recognizer flush failed', e);
+    console.log('audio graph connect failed', e);
+    isAudioGraphConnected = false;
+    return false;
   }
 }
 
@@ -115,7 +82,6 @@ function flushLastResult() {
 }
 
 function resetSession() {
-  disconnectAudioGraph();
   isRecording = false;
   resetRecognizerStream();
   lastResult = '';
@@ -126,61 +92,68 @@ function resetSession() {
   startBtn.disabled = !recognizer;
   renderResult();
 }
+
 """
 
-RECORDER_READY_OLD = """    console.log('recorder', recorder);
-
-    recorder.onaudioprocess = function(e) {
-"""
-
-RECORDER_READY_NEW = """    console.log('recorder', recorder);
+RECORDER_BLOCK = """    console.log('recorder', recorder);
     startBtn.disabled = !recognizer;
 
     recorder.onaudioprocess = function(e) {
-      if (!isRecording || recognizer == null || recognizer_stream == null) {
+      if (!isRecording || !ensureRecognizerStream()) {
         return;
       }
 
-"""
+      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
+      samples = downsampleBuffer(samples, expectedSampleRate);
 
-STREAM_CREATE_OLD = """      if (recognizer_stream == null) {
-        recognizer_stream = recognizer.createStream();
+      recognizer_stream.acceptWaveform(expectedSampleRate, samples);
+      while (recognizer.isReady(recognizer_stream)) {
+        recognizer.decode(recognizer_stream);
       }
 
-"""
+      let isEndpoint = recognizer.isEndpoint(recognizer_stream);
 
-STREAM_CREATE_NEW = ""
+      let result = recognizer.getResult(recognizer_stream).text;
 
-ENDPOINT_OLD = """      if (isEndpoint) {
-        if (lastResult.length > 0) {
-          resultList.push(lastResult);
-          lastResult = '';
+      if (recognizer.config.modelConfig.paraformer.encoder != '') {
+        let tailPaddings = new Float32Array(expectedSampleRate);
+        recognizer_stream.acceptWaveform(expectedSampleRate, tailPaddings);
+        while (recognizer.isReady(recognizer_stream)) {
+          recognizer.decode(recognizer_stream);
         }
-        recognizer.reset(recognizer_stream);
+        result = recognizer.getResult(recognizer_stream).text;
       }
-"""
 
-ENDPOINT_NEW = """      if (isEndpoint) {
+      if (result.length > 0 && lastResult != result) {
+        lastResult = result;
+      }
+
+      if (isEndpoint) {
         flushLastResult();
         resetRecognizerStream();
-        if (isRecording) {
-          recognizer_stream = recognizer.createStream();
-        }
       }
-"""
 
-START_OLD = """    startBtn.onclick = function() {
-      mediaStream.connect(recorder);
-      recorder.connect(audioCtx.destination);
+      renderResult();
 
-      console.log('recorder started');
+      let buf = new Int16Array(samples.length);
+      for (var i = 0; i < samples.length; ++i) {
+        let s = samples[i];
+        if (s >= 1)
+          s = 1;
+        else if (s <= -1)
+          s = -1;
 
-      stopBtn.disabled = false;
-      startBtn.disabled = true;
+        samples[i] = s;
+        buf[i] = s * 32767;
+      }
+
+      leftchannel.push(buf);
+      recordingLength += bufferSize;
     };
+
 """
 
-START_NEW = """    startBtn.onclick = async function() {
+START_BLOCK = """    startBtn.onclick = async function() {
       if (isRecording || !recognizer || !mediaStream || !recorder) {
         return;
       }
@@ -189,11 +162,15 @@ START_NEW = """    startBtn.onclick = async function() {
         await audioCtx.resume();
       }
 
-      disconnectAudioGraph();
+      if (!connectAudioGraph()) {
+        return;
+      }
+
+      ensureRecognizerStream();
       resetRecognizerStream();
-      recognizer_stream = recognizer.createStream();
-      mediaStream.connect(recorder);
-      recorder.connect(audioCtx.destination);
+      lastResult = '';
+      leftchannel = [];
+      recordingLength = 0;
 
       isRecording = true;
       console.log('recorder started');
@@ -201,33 +178,18 @@ START_NEW = """    startBtn.onclick = async function() {
       stopBtn.disabled = false;
       startBtn.disabled = true;
     };
+
 """
 
-STOP_HEAD_OLD = """    stopBtn.onclick = function() {
-      console.log('recorder stopped');
-
-      // stopBtn recording
-      recorder.disconnect(audioCtx.destination);
-      mediaStream.disconnect(recorder);
-
-      startBtn.style.background = '';
-      startBtn.style.color = '';
-      // mediaRecorder.requestData();
-
-      stopBtn.disabled = true;
-      startBtn.disabled = false;
-"""
-
-STOP_HEAD_NEW = """    stopBtn.onclick = function() {
+STOP_BLOCK = """    stopBtn.onclick = function() {
       if (!isRecording) {
         return;
       }
 
       console.log('recorder stopped');
 
-      disconnectAudioGraph();
       isRecording = false;
-      flushRecognizerStream();
+      flushLastResult();
       resetRecognizerStream();
       renderResult();
 
@@ -237,15 +199,52 @@ STOP_HEAD_NEW = """    stopBtn.onclick = function() {
 
       stopBtn.disabled = true;
       startBtn.disabled = false;
-"""
 
-BUFFER_RESET_OLD = """      leftchannel = [];
-      const audioURL = window.URL.createObjectURL(blob);
-"""
+      var clipName = new Date().toISOString();
 
-BUFFER_RESET_NEW = """      leftchannel = [];
+      const clipContainer = document.createElement('article');
+      const clipLabel = document.createElement('p');
+      const audio = document.createElement('audio');
+      const deleteButton = document.createElement('button');
+      clipContainer.classList.add('clip');
+      audio.setAttribute('controls', '');
+      deleteButton.textContent = 'Delete';
+      deleteButton.className = 'delete';
+
+      clipLabel.textContent = clipName;
+
+      clipContainer.appendChild(audio);
+
+      clipContainer.appendChild(clipLabel);
+      clipContainer.appendChild(deleteButton);
+      soundClips.appendChild(clipContainer);
+
+      audio.controls = true;
+      let samples = flatten(leftchannel);
+      const blob = toWav(samples);
+
+      leftchannel = [];
       recordingLength = 0;
       const audioURL = window.URL.createObjectURL(blob);
+      audio.src = audioURL;
+      console.log('recorder stopped');
+
+      deleteButton.onclick = function(e) {
+        let evtTgt = e.target;
+        evtTgt.parentNode.parentNode.removeChild(evtTgt.parentNode);
+      };
+
+      clipLabel.onclick = function() {
+        const existingName = clipLabel.textContent;
+        const newClipName = prompt('Enter a new name for your sound clip?');
+        if (newClipName === null) {
+          clipLabel.textContent = existingName;
+        } else {
+          clipLabel.textContent = newClipName;
+        }
+      };
+    };
+
 """
 
 
@@ -256,18 +255,17 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def replace_once(text: str, old: str, new: str) -> str:
-    """Replace a required generated-code snippet exactly once."""
-    if old not in text:
-        raise RuntimeError(f"Expected generated snippet was not found:\n{old}")
-    return text.replace(old, new, 1)
+def replace_between(text: str, start: str, end: str, replacement: str) -> str:
+    """Replace text from start marker up to, but not including, end marker."""
+    start_index = text.find(start)
+    if start_index == -1:
+        raise RuntimeError(f"Start marker was not found:\n{start}")
 
+    end_index = text.find(end, start_index)
+    if end_index == -1:
+        raise RuntimeError(f"End marker was not found:\n{end}")
 
-def replace_if_present(text: str, old: str, new: str) -> str:
-    """Replace a generated-code snippet when it exists."""
-    if old not in text:
-        return text
-    return text.replace(old, new, 1)
+    return text[:start_index] + replacement + text[end_index:]
 
 
 def patch_app_asr(path: Path) -> bool:
@@ -276,130 +274,42 @@ def patch_app_asr(path: Path) -> bool:
     if PATCH_MARKER in text:
         return False
 
-    legacy_marker = next(
-        (marker for marker in LEGACY_PATCH_MARKERS if marker in text),
-        None,
+    text = replace_between(
+        text,
+        "clearBtn.onclick = function() {",
+        "function getDisplayResult() {",
+        CLEAR_BLOCK,
     )
-    if legacy_marker is not None:
-        text = replace_once(text, legacy_marker, f"{PATCH_MARKER}.")
-        text = replace_once(
-            text,
-            """function resetRecognizerStream() {
-  if (recognizer_stream != null && recognizer != null) {
-    try {
-      recognizer.reset(recognizer_stream);
-    } catch (e) {
-      console.log('recognizer reset failed', e);
-    }
-  }
-  recognizer_stream = null;
-}
-
-""",
-            """function resetRecognizerStream() {
-  if (recognizer_stream != null) {
-    try {
-      recognizer_stream.free();
-    } catch (e) {
-      console.log('recognizer stream free skipped', e);
-    }
-  }
-  recognizer_stream = null;
-}
-
-function flushRecognizerStream() {
-  if (recognizer_stream == null || recognizer == null) {
-    return;
-  }
-
-  try {
-    recognizer_stream.inputFinished();
-    while (recognizer.isReady(recognizer_stream)) {
-      recognizer.decode(recognizer_stream);
-    }
-    const result = recognizer.getResult(recognizer_stream).text;
-    if (result.length > 0 && lastResult != result) {
-      lastResult = result;
-    }
-    flushLastResult();
-  } catch (e) {
-    console.log('recognizer flush failed', e);
-  }
-}
-
-""",
-        )
-        text = replace_if_present(
-            text,
-            "  startBtn.disabled = !(recorder && mediaStream);\n};",
-            "  startBtn.disabled = false;\n};",
-        )
-        text = replace_if_present(
-            text,
-            "  startBtn.disabled = !(recognizer && recorder && mediaStream);\n"
-            "  renderResult();",
-            "  startBtn.disabled = !recognizer;\n  renderResult();",
-        )
-        text = replace_once(
-            text,
-            """    recorder.onaudioprocess = function(e) {
-      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
-""",
-            """    recorder.onaudioprocess = function(e) {
-      if (!isRecording || recognizer == null || recognizer_stream == null) {
-        return;
-      }
-
-      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
-""",
-        )
-        text = replace_once(text, STREAM_CREATE_OLD, STREAM_CREATE_NEW)
-        text = replace_once(text, ENDPOINT_OLD, ENDPOINT_NEW)
-        text = replace_once(
-            text,
-            """      disconnectAudioGraph();
-      if (recognizer_stream == null) {
-        recognizer_stream = recognizer.createStream();
-      }
-      mediaStream.connect(recorder);
-""",
-            """      disconnectAudioGraph();
-      resetRecognizerStream();
-      recognizer_stream = recognizer.createStream();
-      mediaStream.connect(recorder);
-""",
-        )
-        text = replace_once(
-            text,
-            """      disconnectAudioGraph();
-      isRecording = false;
-      flushLastResult();
-      resetRecognizerStream();
-      renderResult();
-""",
-            """      disconnectAudioGraph();
-      isRecording = false;
-      flushRecognizerStream();
-      resetRecognizerStream();
-      renderResult();
-""",
-        )
-        path.write_text(text, encoding="utf-8")
-        return True
-
-    replacements = [
-        (CLEAR_OLD, CLEAR_NEW),
-        (RUNTIME_OLD, RUNTIME_NEW),
-        (STATE_OLD, STATE_NEW),
-        (RECORDER_READY_OLD, RECORDER_READY_NEW),
-        (STREAM_CREATE_OLD, STREAM_CREATE_NEW),
-        (ENDPOINT_OLD, ENDPOINT_NEW),
-        (START_OLD, START_NEW),
-        (STOP_HEAD_OLD, STOP_HEAD_NEW),
-        (BUFFER_RESET_OLD, BUFFER_RESET_NEW),
-    ]
-    for old, new in replacements:
-        text = replace_once(text, old, new)
+    text = replace_between(
+        text,
+        "Module.onRuntimeInitialized = function() {",
+        "let audioCtx;",
+        RUNTIME_BLOCK,
+    )
+    text = replace_between(
+        text,
+        "let recognizer = null;\nlet recognizer_stream = null;",
+        "if (navigator.mediaDevices.getUserMedia) {",
+        STATE_BLOCK,
+    )
+    text = replace_between(
+        text,
+        "    console.log('recorder', recorder);",
+        "    startBtn.onclick",
+        RECORDER_BLOCK,
+    )
+    text = replace_between(
+        text,
+        "    startBtn.onclick",
+        "    stopBtn.onclick",
+        START_BLOCK,
+    )
+    text = replace_between(
+        text,
+        "    stopBtn.onclick",
+        "  };\n\n  let onError",
+        STOP_BLOCK,
+    )
 
     path.write_text(text, encoding="utf-8")
     return True
