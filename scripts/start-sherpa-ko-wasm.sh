@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUTPUT_DIR="${SHERPA_OUTPUT_DIR:-"$ROOT_DIR/public/sherpa-ko-wasm"}"
+PORT="${PORT:-6006}"
+HOST="${HOST:-127.0.0.1}"
+
+if [ ! -f "$OUTPUT_DIR/index.html" ]; then
+  echo "Missing $OUTPUT_DIR/index.html" >&2
+  echo "Run npm run setup first." >&2
+  exit 1
+fi
+
+echo "Serving sherpa-onnx Korean WASM demo"
+echo "URL: http://$HOST:$PORT/"
+python3 -m http.server "$PORT" --bind "$HOST" --directory "$OUTPUT_DIR"

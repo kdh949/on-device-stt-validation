@@ -1,21 +1,12 @@
 {
-  "name": "on-device-stt-validation",
+  "name": "sherpa-onnx-wasm-korean-test",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview"
-  },
-  "dependencies": {
-    "@huggingface/transformers": "^4.2.0",
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
-    "@vitejs/plugin-react": "latest",
-    "react": "latest",
-    "react-dom": "latest",
-    "typescript": "latest",
-    "vite": "latest"
+    "setup": "bash scripts/setup-sherpa-ko-wasm.sh",
+    "start": "bash scripts/start-sherpa-ko-wasm.sh",
+    "clean": "bash scripts/clean-generated.sh",
+    "verify": "bash -n scripts/setup-sherpa-ko-wasm.sh scripts/start-sherpa-ko-wasm.sh scripts/clean-generated.sh"
   }
 }

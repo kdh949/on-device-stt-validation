@@ -1,25 +1,45 @@
-# On-device STT Validation
+# sherpa-onnx WASM 한국어 STT 테스트
 
-Chrome Web Speech API, Sherpa ONNX WASM, Whisper local 후보를 같은 UI와 latency 기준으로 비교하는 온디바이스 STT 검증 데모입니다.
+이 저장소는 `sherpa-onnx`의 WebAssembly ASR 데모를 한국어 스트리밍 모델로 빌드하고 브라우저에서 테스트하기 위한 최소 래퍼입니다.
 
-## 설치
+사용 모델:
+
+- `sherpa-onnx-streaming-zipformer-korean-2024-06-16`
+- 공식 문서 기준 Korean-only streaming Zipformer 모델
+
+## 준비
+
+Emscripten, `sherpa-onnx`, 한국어 모델, WASM 산출물은 저장소에 커밋하지 않습니다. 아래 명령이 `.sherpa-build/`에서 빌드하고 `public/sherpa-ko-wasm/`로 산출물을 복사합니다.
 
 ```bash
-npm install
+npm run setup
 ```
+
+빌드 산출물은 수백 MB까지 커질 수 있고, 첫 실행에는 시간이 오래 걸립니다.
 
 ## 실행
 
 ```bash
-npm run dev
+npm run start
 ```
 
-## 테스트
+브라우저에서 아래 주소를 엽니다.
+
+```text
+http://127.0.0.1:6006/
+```
+
+페이지에서 `Start`를 누르고 마이크 권한을 허용한 뒤 한국어로 말하면 됩니다.
+
+## 정리
+
+생성된 빌드 워크스페이스와 WASM 데모 산출물을 지우려면:
 
 ```bash
-npm run build
+npm run clean
 ```
 
-## 팀원
+## 참고
 
-- choeyeongbin
+- sherpa-onnx WASM 빌드 문서: https://k2-fsa.github.io/sherpa/onnx/wasm/build.html
+- sherpa-onnx 한국어 streaming Zipformer 모델: https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-transducer/zipformer-transducer-models.html#sherpa-onnx-streaming-zipformer-korean-2024-06-16-korean

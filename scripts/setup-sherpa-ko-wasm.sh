@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK_DIR="${SHERPA_WORK_DIR:-"$ROOT_DIR/.sherpa-build"}"
+OUTPUT_DIR="${SHERPA_OUTPUT_DIR:-"$ROOT_DIR/public/sherpa-ko-wasm"}"
+
+EMSDK_DIR="$WORK_DIR/emsdk"
+SHERPA_DIR="$WORK_DIR/sherpa-onnx"
+ASSETS_DIR="$SHERPA_DIR/wasm/asr/assets"
+
+MODEL_NAME="sherpa-onnx-streaming-zipformer-korean-2024-06-16"
+MODEL_ARCHIVE="$MODEL_NAME.tar.bz2"
+MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$MODEL_ARCHIVE"
+MODEL_DIR="$ASSETS_DIR/$MODEL_NAME"
+
+require_command() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "Missing required command: $1" >&2
+    exit 1
+  fi
+}
+
+download_file() {
+  local url="$1"
+  local output="$2"
+
+  if command -v wget >/dev/null 2>&1; then
+    wget -O "$output" "$url"
+  elif command -v curl >/dev/null 2>&1; then
+    curl -L -o "$output" "$url"
+  else
+    echo "Missing required command: wget or curl" >&2
+    exit 1
+  fi
+}
+
+require_command git
+require_command tar
+require_command python3
+
+mkdir -p "$WORK_DIR"
+
+if [ ! -d "$EMSDK_DIR/.git" ]; then
+  git clone https://github.com/emscripten-core/emsdk.git "$EMSDK_DIR"
+else
+  git -C "$EMSDK_DIR" pull --ff-only
+fi
+
+"$EMSDK_DIR/emsdk" install latest
+"$EMSDK_DIR/emsdk" activate latest
+# shellcheck disable=SC1091
+source "$EMSDK_DIR/emsdk_env.sh"
+
+if [ ! -d "$SHERPA_DIR/.git" ]; then
+  git clone https://github.com/k2-fsa/sherpa-onnx "$SHERPA_DIR"
+else
+  git -C "$SHERPA_DIR" pull --ff-only
+fi
+
+mkdir -p "$ASSETS_DIR"
+cd "$ASSETS_DIR"
+
+if [ ! -d "$MODEL_DIR" ]; then
+  download_file "$MODEL_URL" "$MODEL_ARCHIVE"
+  tar xvf "$MODEL_ARCHIVE"
+  rm -f "$MODEL_ARCHIVE"
+fi
+
+rm -f encoder.onnx decoder.onnx joiner.onnx tokens.txt
+cp "$MODEL_DIR/encoder-epoch-99-avg-1.int8.onnx" encoder.onnx
+cp "$MODEL_DIR/decoder-epoch-99-avg-1.onnx" decoder.onnx
+cp "$MODEL_DIR/joiner-epoch-99-avg-1.int8.onnx" joiner.onnx
+cp "$MODEL_DIR/tokens.txt" tokens.txt
+
+cd "$SHERPA_DIR"
+./build-wasm-simd-asr.sh
+
+rm -rf "$OUTPUT_DIR"
+mkdir -p "$OUTPUT_DIR"
+cp -R "$SHERPA_DIR/build-wasm-simd-asr/install/bin/wasm/asr/." "$OUTPUT_DIR/"
+
+cat >"$OUTPUT_DIR/MODEL.txt" <<EOF
+Model: $MODEL_NAME
+Source: $MODEL_URL
+Language: Korean
+Runtime: sherpa-onnx WebAssembly ASR
+EOF
+
+echo
+echo "sherpa-onnx Korean WASM demo is ready:"
+echo "$OUTPUT_DIR"
+echo
+echo "Run:"
+echo "  npm run start"
