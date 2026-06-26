@@ -17,6 +17,7 @@
 - [x] endpoint 독립 로컬 구간화로 다음 발화 준비 개선
 - [x] 실시간 partial transcript 표시 개선
 - [x] 정확도 우선 VAD 구간 final transcript 생성 구현
+- [x] 한국어 모델 full precision 기본 패킹으로 정확도 우선 구성
 
 ## 완료 기록
 
@@ -33,3 +34,4 @@
 | endpoint 독립 구간화 보완 | `feat: sherpa-onnx 연속 발화 구간화 구현` | `npm run verify`, JS 문법 검사 통과 |
 | 실시간 partial 표시 보완 | `feat: sherpa-onnx 실시간 transcript 표시 구현` | `npm run verify`, JS 문법 검사 통과 |
 | 정확도 우선 final 보완 | `feat: sherpa-onnx 정확도 우선 인식 흐름 구현` | `npm run verify`, 브라우저 초기화 확인 |
+| 한국어 모델 정확도 우선 구성 | `feat: sherpa-onnx 한국어 모델 정확도 우선 구성 구현` | `npm run verify`, full precision WASM 산출물 재빌드 확인 |

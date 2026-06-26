@@ -7,6 +7,7 @@ WASM pthread 실행에 필요한 `SharedArrayBuffer`를 사용할 수 있도록 
 
 - `sherpa-onnx-streaming-zipformer-korean-2024-06-16`
 - 공식 문서 기준 Korean-only streaming Zipformer 모델
+- 기본 빌드는 정확도 우선 `fp32` ONNX 파일을 사용
 
 ## 준비
 
@@ -17,6 +18,17 @@ npm run setup
 ```
 
 빌드 산출물은 수백 MB까지 커질 수 있고, 첫 실행에는 시간이 오래 걸립니다.
+정확도보다 다운로드 크기와 CPU 부하를 줄이는 것이 더 중요하면 아래처럼 `int8` 조합으로 다시 빌드할 수 있습니다.
+
+```bash
+SHERPA_MODEL_PRECISION=int8 npm run setup
+```
+
+이미 `.sherpa-build/`에 Emscripten과 sherpa-onnx가 준비되어 있고 네트워크 갱신 없이 현재 모델만 다시 패킹하려면 아래처럼 실행합니다.
+
+```bash
+SHERPA_SKIP_UPDATES=1 npm run setup
+```
 
 ## 실행
 
