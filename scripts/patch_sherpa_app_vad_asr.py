@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR audio-gated realtime partial v7"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR recorder diagnostics v8"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -104,6 +104,11 @@ let liveInputActive = false;
 let liveInputSilenceFrames = 0;
 let liveInputFrameCount = 0;
 let liveInputSpeechFrameCount = 0;
+let recorderState = 'initializing';
+let audioProcessFrameCount = 0;
+let mediaTrackState = 'not requested';
+let runtimeReady = false;
+let microphoneReady = false;
 let layerStatusElement = null;
 let lastLayerStatusRenderAt = 0;
 let droppedDecodeSegments = 0;
@@ -132,10 +137,20 @@ const liveInputMinRms = 0.018;
 const liveInputMinPeak = 0.10;
 const liveInputSilenceHoldFrames = 8;
 
-// Codex patch: Korean VAD-ASR audio-gated realtime partial v7.
+// Codex patch: Korean VAD-ASR recorder diagnostics v8.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
+}
+
+function updateStartAvailability() {
+  if (recorderState.startsWith('recording')) {
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    return;
+  }
+  startBtn.disabled = !(runtimeReady && microphoneReady);
+  stopBtn.disabled = true;
 }
 
 function renderResults() {
@@ -269,6 +284,7 @@ function renderLayerStatus(force, detail = '') {
       `empty ${emptyFinalCount}, stream ${partialDecodeCount}/${partialEmptyCount}, ` +
       `live ${liveOfflineDecodeCount}/${liveOfflineEmptyCount}, ` +
       `input ${liveInputSpeechFrameCount}/${liveInputFrameCount}, ` +
+      `rec ${recorderState}, audioFrames ${audioProcessFrameCount}, track ${mediaTrackState}, ` +
       `dropped ${droppedDecodeSegments}`;
   lastLayerStatusRenderAt = now;
 }
@@ -413,7 +429,7 @@ function createKoreanOnlineRecognizer(Module) {
       numThreads: 1,
       provider: 'cpu',
       debug: 0,
-      modelType: 'transducer',
+      modelType: 'zipformer',
       modelingUnit: 'bpe',
       bpeVocab: './streaming-bpe.model',
     },
@@ -793,6 +809,7 @@ PATCHED_CLEAR_BLOCK = """clearBtn.onclick = function() {
   liveInputSilenceFrames = 0;
   liveInputFrameCount = 0;
   liveInputSpeechFrameCount = 0;
+  audioProcessFrameCount = 0;
   decodeQueue = [];
   lowConfidenceRedecodeCount = 0;
   emptyFinalCount = 0;
@@ -857,6 +874,14 @@ PATCHED_VAD_INIT_BLOCK = """  vad = createKoreanVad(Module);
   console.log('online recognizer is created!', onlineRecognizer);
 """
 
+RUNTIME_READY_BLOCK = """  startBtn.disabled = false;
+"""
+
+PATCHED_RUNTIME_READY_BLOCK = """  runtimeReady = true;
+  updateStartAvailability();
+  renderLayerStatus(true, 'runtime ready');
+"""
+
 CONSTRAINTS_BLOCK = """  const constraints = {audio: true};
 """
 
@@ -869,6 +894,42 @@ PATCHED_CONSTRAINTS_BLOCK = """  const constraints = {
       noiseSuppression: true,
       autoGainControl: true,
     },
+  };
+"""
+
+MIC_READY_BLOCK = """    console.log(audioCtx);
+    recordSampleRate = audioCtx.sampleRate;
+    console.log('sample rate ' + recordSampleRate);
+
+    // creates an audio node from the microphone incoming stream
+"""
+
+PATCHED_MIC_READY_BLOCK = """    console.log(audioCtx);
+    recordSampleRate = audioCtx.sampleRate;
+    console.log('sample rate ' + recordSampleRate);
+    mediaTrackState = stream.getAudioTracks()[0]?.readyState || 'unknown';
+    microphoneReady = mediaTrackState === 'live';
+    recorderState = `ready (${audioCtx.state})`;
+    updateStartAvailability();
+    renderLayerStatus(true, 'microphone ready');
+
+    // creates an audio node from the microphone incoming stream
+"""
+
+MIC_ERROR_BLOCK = """  let onError = function(err) {
+    console.log('The following error occurred: ' + err);
+  };
+"""
+
+PATCHED_MIC_ERROR_BLOCK = """  let onError = function(err) {
+    microphoneReady = false;
+    recorderState = 'microphone error';
+    mediaTrackState = 'error';
+    lastResult = `마이크 오류: ${err.name || err}`;
+    updateStartAvailability();
+    renderResults();
+    renderLayerStatus(true, 'microphone error');
+    console.log('The following error occurred: ' + err);
   };
 """
 
@@ -905,6 +966,36 @@ PATCHED_VAD_DETECTED_BLOCK = """        if (vad.isDetected()) {
             lastResult = '';
           }
         }
+"""
+
+START_BLOCK = """    startBtn.onclick = function() {
+      mediaStream.connect(recorder);
+      recorder.connect(audioCtx.destination);
+
+      console.log('recorder started');
+
+      stopBtn.disabled = false;
+      startBtn.disabled = true;
+    };
+"""
+
+PATCHED_START_BLOCK = """    startBtn.onclick = async function() {
+      if (audioCtx && audioCtx.state !== 'running') {
+        await audioCtx.resume();
+      }
+
+      mediaStream.connect(recorder);
+      recorder.connect(audioCtx.destination);
+      recorderState = `recording (${audioCtx.state})`;
+      mediaTrackState = stream.getAudioTracks()[0]?.readyState || 'unknown';
+      audioProcessFrameCount = 0;
+      updateStartAvailability();
+      renderLayerStatus(true, 'recording started');
+
+      console.log('recorder started');
+
+      updateStartAvailability();
+    };
 """
 
 DECODE_BLOCK = """        while (!vad.isEmpty()) {
@@ -1008,9 +1099,18 @@ PATCHED_STOP_BLOCK = """    stopBtn.onclick = function() {
       resetLiveSpeechBuffer();
       liveInputActive = false;
       liveInputSilenceFrames = 0;
+      recorderState = 'stopped';
+      mediaTrackState = stream.getAudioTracks()[0]?.readyState || 'unknown';
       resetOnlineStream();
       renderLayerStatus(true, 'stopped');
       console.log('recorder stopped');
+"""
+
+STOP_BUTTONS_BLOCK = """      stopBtn.disabled = true;
+      startBtn.disabled = false;
+"""
+
+PATCHED_STOP_BUTTONS_BLOCK = """      updateStartAvailability();
 """
 
 AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
@@ -1019,6 +1119,8 @@ AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuffer.getC
 """
 
 PATCHED_AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
+      audioProcessFrameCount += 1;
+      mediaTrackState = stream.getAudioTracks()[0]?.readyState || 'unknown';
       samples = downsampleBuffer(samples, expectedSampleRate);
       samples = preprocessSamples(samples);
       acceptOnlineSamples(samples);
@@ -1056,12 +1158,17 @@ def patch(path: Path) -> None:
         "recognizer config",
     )
     text = replace_once(text, COHERE_MODEL_BLOCK, PATCHED_COHERE_MODEL_BLOCK, "cohere model")
+    text = replace_once(text, RUNTIME_READY_BLOCK, PATCHED_RUNTIME_READY_BLOCK, "runtime ready")
     text = replace_once(text, VAD_INIT_BLOCK, PATCHED_VAD_INIT_BLOCK, "vad init")
     text = replace_once(text, CONSTRAINTS_BLOCK, PATCHED_CONSTRAINTS_BLOCK, "constraints")
+    text = replace_once(text, MIC_READY_BLOCK, PATCHED_MIC_READY_BLOCK, "microphone ready")
+    text = replace_once(text, MIC_ERROR_BLOCK, PATCHED_MIC_ERROR_BLOCK, "microphone error")
     text = replace_once(text, AUDIO_SAMPLES_BLOCK, PATCHED_AUDIO_SAMPLES_BLOCK, "audio samples")
     text = replace_once(text, VAD_DETECTED_BLOCK, PATCHED_VAD_DETECTED_BLOCK, "vad detected")
+    text = replace_once(text, START_BLOCK, PATCHED_START_BLOCK, "start block")
     text = replace_once(text, DECODE_BLOCK, PATCHED_DECODE_BLOCK, "decode block")
     text = replace_once(text, STOP_BLOCK, PATCHED_STOP_BLOCK, "stop block")
+    text = replace_once(text, STOP_BUTTONS_BLOCK, PATCHED_STOP_BUTTONS_BLOCK, "stop buttons")
     text = text.replace(RENDER_BLOCK, PATCHED_RENDER_BLOCK)
 
     path.write_text(text)
