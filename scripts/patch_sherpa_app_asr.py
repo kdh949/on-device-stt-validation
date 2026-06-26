@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: endpoint independent soft segmentation v7"
+PATCH_MARKER = "Codex patch: realtime partial transcript v8"
 
 CLEAR_BLOCK = """clearBtn.onclick = function() {
   resetSession();
@@ -105,6 +105,10 @@ let currentInputDb = -100;
 let currentSilenceMs = 0;
 let lastSpeechAt = 0;
 let segmentCount = 0;
+let partialUpdateCount = 0;
+let emptyResultCount = 0;
+let lastResultAgeMs = 0;
+let lastPartialAt = 0;
 
 const maxPendingAudioChunks = 16;
 const localSpeechThresholdDb = -48;
@@ -125,7 +129,7 @@ const pipelineSteps = [
 ];
 let pipelineState = createInitialPipelineState();
 
-// Codex patch: endpoint independent soft segmentation v7.
+// Codex patch: realtime partial transcript v8.
 function createInitialPipelineState() {
   const state = {};
   for (const step of pipelineSteps) {
@@ -343,6 +347,7 @@ function renderLatencyMetrics() {
   const avgDecodeMs = decodeCount == 0 ? 0 : totalDecodeMs / decodeCount;
   const realtimeRatio =
       lastAudioMs == 0 ? 0 : lastDecodeMs / Math.max(lastAudioMs, 1);
+  lastResultAgeMs = lastPartialAt == 0 ? 0 : performance.now() - lastPartialAt;
   element.textContent =
       `Decode ${lastDecodeMs.toFixed(0)} ms ` +
       `(avg ${avgDecodeMs.toFixed(0)} / max ${maxDecodeMs.toFixed(0)}), ` +
@@ -352,7 +357,10 @@ function renderLatencyMetrics() {
       `dropped ${droppedAudioChunks}, ` +
       `level ${currentInputDb.toFixed(0)} dB, ` +
       `silence ${currentSilenceMs.toFixed(0)} ms, ` +
-      `segments ${segmentCount}`;
+      `segments ${segmentCount}, ` +
+      `partials ${partialUpdateCount}, ` +
+      `empty ${emptyResultCount}, ` +
+      `last partial ${lastResultAgeMs.toFixed(0)} ms`;
 }
 
 function resetLatencyState() {
@@ -369,6 +377,10 @@ function resetLatencyState() {
   currentSilenceMs = 0;
   lastSpeechAt = 0;
   segmentCount = 0;
+  partialUpdateCount = 0;
+  emptyResultCount = 0;
+  lastResultAgeMs = 0;
+  lastPartialAt = 0;
   renderLatencyMetrics();
 }
 
@@ -449,10 +461,34 @@ function finalizeSegment(reason) {
   flushLastResult();
   resetRecognizerStream();
   segmentCount += 1;
+  lastResultAgeMs = 0;
+  lastPartialAt = 0;
   setMultipleStepStates([
     ['segment', 'done', `${reason} #${segmentCount}`],
     ['recognizer', 'done', 'ready'],
   ]);
+}
+
+function updateLiveResult(reason) {
+  const result = recognizer.getResult(recognizer_stream).text;
+  if (result.length == 0) {
+    emptyResultCount += 1;
+    setStepState('result', 'pending', `empty ${emptyResultCount}`);
+    return result;
+  }
+
+  lastResultAgeMs = 0;
+  lastPartialAt = performance.now();
+  if (lastResult != result) {
+    lastResult = result;
+    partialUpdateCount += 1;
+    setMultipleStepStates([
+      ['result', 'active', `${reason} #${partialUpdateCount}`],
+      ['segment', 'active', 'collecting'],
+    ]);
+    renderResult();
+  }
+  return result;
 }
 
 function queueAudioSamples(samples) {
@@ -475,19 +511,7 @@ function drainAudioSamples() {
     return null;
   }
 
-  if (pendingAudioChunks.length == 1) {
-    return pendingAudioChunks.shift();
-  }
-
-  const chunks = pendingAudioChunks.splice(0, pendingAudioChunks.length);
-  const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const samples = new Float32Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    samples.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return samples;
+  return pendingAudioChunks.shift();
 }
 
 function scheduleDecodePump() {
@@ -547,12 +571,17 @@ function processDecodeQueue() {
 
 function processSamples(samples) {
   recognizer_stream.acceptWaveform(expectedSampleRate, samples);
+  let decodeLoops = 0;
   while (recognizer.isReady(recognizer_stream)) {
     recognizer.decode(recognizer_stream);
+    decodeLoops += 1;
+    if (decodeLoops % 2 == 0) {
+      updateLiveResult('live');
+    }
   }
 
   let isEndpoint = recognizer.isEndpoint(recognizer_stream);
-  let result = recognizer.getResult(recognizer_stream).text;
+  let result = updateLiveResult('live');
 
   if (recognizer.config.modelConfig.paraformer.encoder != '') {
     let tailPaddings = new Float32Array(expectedSampleRate);
@@ -560,13 +589,7 @@ function processSamples(samples) {
     while (recognizer.isReady(recognizer_stream)) {
       recognizer.decode(recognizer_stream);
     }
-    result = recognizer.getResult(recognizer_stream).text;
-  }
-
-  if (result.length > 0 && lastResult != result) {
-    lastResult = result;
-    setStepState('result', 'active', 'partial');
-    setStepState('segment', 'active', 'collecting');
+    result = updateLiveResult('tail');
   }
 
   const shouldSoftSegment =
@@ -831,6 +854,7 @@ def patch_app_asr(path: Path) -> bool:
         "if (navigator.mediaDevices.getUserMedia) {",
         STATE_BLOCK,
     )
+    text = text.replace("    var bufferSize = 4096;", "    var bufferSize = 2048;")
     text = replace_between(
         text,
         "    console.log('recorder', recorder);",
