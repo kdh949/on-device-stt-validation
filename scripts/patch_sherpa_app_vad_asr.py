@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR accuracy tuning v1"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR hybrid realtime tuning v2"
 
 STATE_BLOCK = """let vad = null;
 let buffer = null;
@@ -19,17 +19,21 @@ let printed = false;
 PATCHED_STATE_BLOCK = """let vad = null;
 let buffer = null;
 let recognizer = null;
+let onlineRecognizer = null;
+let onlineStream = null;
 let printed = false;
 let decodeQueue = [];
 let isDecodeQueueRunning = false;
 let decodeCount = 0;
 let totalDecodeMs = 0;
+let lastPartialText = '';
+let lastPartialRenderAt = 0;
 
 const tailPaddingSamples = Math.round(0.35 * expectedSampleRate);
 const minDecodeSamples = Math.round(0.45 * expectedSampleRate);
 const maxDecodeQueue = 8;
 
-// Codex patch: Korean VAD-ASR accuracy tuning v1.
+// Codex patch: Korean VAD-ASR hybrid realtime tuning v2.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -66,6 +70,80 @@ function createKoreanVad(Module) {
   });
 }
 
+function createKoreanOnlineRecognizer(Module) {
+  return createOnlineRecognizer(Module, {
+    featConfig: {
+      sampleRate: expectedSampleRate,
+      featureDim: 80,
+    },
+    modelConfig: {
+      transducer: {
+        encoder: './streaming-encoder.onnx',
+        decoder: './streaming-decoder.onnx',
+        joiner: './streaming-joiner.onnx',
+      },
+      tokens: './streaming-tokens.txt',
+      numThreads: 1,
+      provider: 'cpu',
+      debug: 0,
+      modelType: 'transducer',
+      modelingUnit: 'cjkchar',
+      bpeVocab: '',
+    },
+    decodingMethod: 'greedy_search',
+    maxActivePaths: 4,
+    enableEndpoint: 0,
+    rule1MinTrailingSilence: 2.4,
+    rule2MinTrailingSilence: 1.2,
+    rule3MinUtteranceLength: 20,
+    hotwordsFile: '',
+    hotwordsScore: 1.5,
+    ctcFstDecoderConfig: {
+      graph: '',
+      maxActive: 3000,
+    },
+    ruleFsts: '',
+    ruleFars: '',
+  });
+}
+
+function resetOnlineStream() {
+  lastPartialText = '';
+  if (onlineRecognizer && onlineStream) {
+    onlineRecognizer.reset(onlineStream);
+  }
+}
+
+function acceptOnlineSamples(samples) {
+  if (!onlineRecognizer || !onlineStream) {
+    return;
+  }
+
+  onlineStream.acceptWaveform(expectedSampleRate, samples);
+
+  let decoded = false;
+  let decodeLoops = 0;
+  while (onlineRecognizer.isReady(onlineStream) && decodeLoops < 6) {
+    onlineRecognizer.decode(onlineStream);
+    decoded = true;
+    decodeLoops += 1;
+  }
+
+  const now = performance.now();
+  if (!decoded || now - lastPartialRenderAt < 80) {
+    return;
+  }
+
+  const result = onlineRecognizer.getResult(onlineStream);
+  const text = result.text || '';
+  if (text !== '' && text !== lastPartialText) {
+    lastPartialText = text;
+    lastResult = `실시간: ${text}`;
+    renderResults();
+  }
+  lastPartialRenderAt = now;
+}
+
 function copySegmentSamples(segment) {
   const source = segment.samples;
   const targetLength = Math.max(source.length + tailPaddingSamples, minDecodeSamples);
@@ -83,6 +161,7 @@ function enqueueSegmentForDecode(segment) {
     decodeQueue.shift();
   }
 
+  resetOnlineStream();
   decodeQueue.push({
     samples: copySegmentSamples(segment),
     queuedAt: performance.now(),
@@ -133,6 +212,7 @@ function pumpDecodeQueue() {
 
   resultList.push(line);
   renderAudioClip(item.samples, line);
+  resetOnlineStream();
   lastResult = decodeQueue.length > 0 ? `인식 대기 (${decodeQueue.length})` : '';
   renderResults();
 
@@ -191,6 +271,7 @@ PATCHED_CLEAR_BLOCK = """clearBtn.onclick = function() {
   resultList = [];
   lastResult = '';
   decodeQueue = [];
+  resetOnlineStream();
   soundClips.innerHTML = '';
   renderResults();
 };
@@ -222,6 +303,10 @@ VAD_INIT_BLOCK = """  vad = createVad(Module);
 
 PATCHED_VAD_INIT_BLOCK = """  vad = createKoreanVad(Module);
   console.log('vad is created!', vad);
+
+  onlineRecognizer = createKoreanOnlineRecognizer(Module);
+  onlineStream = onlineRecognizer.createStream();
+  console.log('online recognizer is created!', onlineRecognizer);
 """
 
 CONSTRAINTS_BLOCK = """  const constraints = {audio: true};
@@ -333,7 +418,19 @@ PATCHED_STOP_BLOCK = """    stopBtn.onclick = function() {
       buffer.reset();
       decodeQueue = [];
       lastResult = '';
+      resetOnlineStream();
       console.log('recorder stopped');
+"""
+
+AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
+      samples = downsampleBuffer(samples, expectedSampleRate);
+      buffer.push(samples);
+"""
+
+PATCHED_AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
+      samples = downsampleBuffer(samples, expectedSampleRate);
+      acceptOnlineSamples(samples);
+      buffer.push(samples);
 """
 
 RENDER_BLOCK = """      textArea.value = getDisplayResult();
@@ -366,6 +463,7 @@ def patch(path: Path) -> None:
     )
     text = replace_once(text, VAD_INIT_BLOCK, PATCHED_VAD_INIT_BLOCK, "vad init")
     text = replace_once(text, CONSTRAINTS_BLOCK, PATCHED_CONSTRAINTS_BLOCK, "constraints")
+    text = replace_once(text, AUDIO_SAMPLES_BLOCK, PATCHED_AUDIO_SAMPLES_BLOCK, "audio samples")
     text = replace_once(text, DECODE_BLOCK, PATCHED_DECODE_BLOCK, "decode block")
     text = replace_once(text, STOP_BLOCK, PATCHED_STOP_BLOCK, "stop block")
     text = text.replace(RENDER_BLOCK, PATCHED_RENDER_BLOCK)

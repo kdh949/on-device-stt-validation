@@ -111,24 +111,40 @@ prepare_vad_asr_assets() {
     download_file "$SILERO_VAD_URL" "$SILERO_VAD_MODEL"
   fi
 
+  mkdir -p "$STREAMING_ASSETS_DIR"
+  cd "$STREAMING_ASSETS_DIR"
+  if [ ! -d "$STREAMING_MODEL_DIR" ]; then
+    download_file "$STREAMING_MODEL_URL" "$STREAMING_MODEL_ARCHIVE"
+    tar xvf "$STREAMING_MODEL_ARCHIVE"
+    rm -f "$STREAMING_MODEL_ARCHIVE"
+  fi
+
+  cd "$VAD_ASR_ASSETS_DIR"
   select_model_files
 
   rm -f transducer-encoder.onnx transducer-decoder.onnx transducer-joiner.onnx tokens.txt silero_vad.onnx
+  rm -f streaming-encoder.onnx streaming-decoder.onnx streaming-joiner.onnx streaming-tokens.txt
   cp "$OFFLINE_MODEL_DIR/$MODEL_ENCODER" transducer-encoder.onnx
   cp "$OFFLINE_MODEL_DIR/$MODEL_DECODER" transducer-decoder.onnx
   cp "$OFFLINE_MODEL_DIR/$MODEL_JOINER" transducer-joiner.onnx
   cp "$OFFLINE_MODEL_DIR/tokens.txt" tokens.txt
   cp "$SILERO_VAD_MODEL" silero_vad.onnx
+  cp "$STREAMING_MODEL_DIR/encoder-epoch-99-avg-1.int8.onnx" streaming-encoder.onnx
+  cp "$STREAMING_MODEL_DIR/decoder-epoch-99-avg-1.onnx" streaming-decoder.onnx
+  cp "$STREAMING_MODEL_DIR/joiner-epoch-99-avg-1.int8.onnx" streaming-joiner.onnx
+  cp "$STREAMING_MODEL_DIR/tokens.txt" streaming-tokens.txt
 
   echo "Using $MODEL_PRECISION offline Korean model files with Silero VAD:"
   echo "  encoder: $MODEL_ENCODER"
   echo "  decoder: $MODEL_DECODER"
   echo "  joiner:  $MODEL_JOINER"
+  echo "Using int8 streaming Korean model files for realtime partials"
 
   BUILD_SCRIPT="./build-wasm-simd-vad-asr.sh"
   BUILD_OUTPUT_DIR="$SHERPA_DIR/build-wasm-simd-vad-asr/install/bin/wasm/vad-asr"
   MODEL_NAME="$OFFLINE_MODEL_NAME"
   MODEL_URL="$OFFLINE_MODEL_URL"
+  PARTIAL_MODEL_NAME="$STREAMING_MODEL_NAME"
   MODEL_RUNTIME="sherpa-onnx WebAssembly VAD + offline ASR"
 }
 
@@ -188,6 +204,9 @@ case "$DEMO_MODE" in
 esac
 
 cd "$SHERPA_DIR"
+if [ "$DEMO_MODE" = "vad-asr" ]; then
+  python3 "$ROOT_DIR/scripts/patch_sherpa_vad_asr_cmake.py" "$SHERPA_DIR/wasm/vad-asr/CMakeLists.txt"
+fi
 "$BUILD_SCRIPT"
 
 rm -rf "$OUTPUT_DIR"
@@ -210,6 +229,7 @@ Encoder: $MODEL_ENCODER
 Decoder: $MODEL_DECODER
 Joiner: $MODEL_JOINER
 Runtime: $MODEL_RUNTIME
+Realtime partial model: ${PARTIAL_MODEL_NAME:-none}
 EOF
 
 echo

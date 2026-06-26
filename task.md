@@ -20,6 +20,7 @@
 - [x] 한국어 모델 full precision 기본 패킹으로 정확도 우선 구성
 - [x] 온디바이스 VAD와 offline 한국어 모델로 정확도 우선 구성 전환
 - [x] VAD-ASR 발화 구간과 비동기 디코딩 흐름 개선
+- [x] 온디바이스 streaming partial과 offline final 하이브리드 인식 구현
 
 ## 완료 기록
 
@@ -39,3 +40,4 @@
 | 한국어 모델 정확도 우선 구성 | `feat: sherpa-onnx 한국어 모델 정확도 우선 구성 구현` | `npm run verify`, full precision WASM 산출물 재빌드 확인 |
 | 온디바이스 VAD/offline ASR 전환 | `feat: 온디바이스 한국어 STT 정확도 우선 구성 구현` | `npm run verify`, VAD-ASR WASM 산출물 재빌드 확인 |
 | VAD-ASR 인식 흐름 보완 | `feat: 온디바이스 VAD-ASR 인식 안정화 구현` | `npm run verify`, VAD-ASR 패치 JS 문법 검사 통과 |
+| 온디바이스 하이브리드 실시간 인식 | `feat: 온디바이스 실시간 부분 인식 구현` | `npm run verify`, hybrid VAD-ASR WASM 산출물 재빌드 확인 |
