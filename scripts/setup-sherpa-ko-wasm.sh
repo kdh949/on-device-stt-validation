@@ -8,6 +8,7 @@ OUTPUT_DIR="${SHERPA_OUTPUT_DIR:-"$ROOT_DIR/public/sherpa-ko-wasm"}"
 EMSDK_DIR="$WORK_DIR/emsdk"
 SHERPA_DIR="$WORK_DIR/sherpa-onnx"
 ASSETS_DIR="$SHERPA_DIR/wasm/asr/assets"
+PYTHON_TOOLS_DIR="$WORK_DIR/python-tools"
 
 MODEL_NAME="sherpa-onnx-streaming-zipformer-korean-2024-06-16"
 MODEL_ARCHIVE="$MODEL_NAME.tar.bz2"
@@ -39,6 +40,18 @@ require_command git
 require_command tar
 require_command python3
 
+ensure_cmake() {
+  if command -v cmake >/dev/null 2>&1; then
+    return
+  fi
+
+  echo "cmake is not installed. Installing cmake into $PYTHON_TOOLS_DIR"
+  python3 -m venv "$PYTHON_TOOLS_DIR"
+  "$PYTHON_TOOLS_DIR/bin/python" -m pip install --upgrade pip
+  "$PYTHON_TOOLS_DIR/bin/python" -m pip install cmake
+  export PATH="$PYTHON_TOOLS_DIR/bin:$PATH"
+}
+
 mkdir -p "$WORK_DIR"
 
 if [ ! -d "$EMSDK_DIR/.git" ]; then
@@ -51,6 +64,7 @@ fi
 "$EMSDK_DIR/emsdk" activate latest
 # shellcheck disable=SC1091
 source "$EMSDK_DIR/emsdk_env.sh"
+ensure_cmake
 
 if [ ! -d "$SHERPA_DIR/.git" ]; then
   git clone https://github.com/k2-fsa/sherpa-onnx "$SHERPA_DIR"
@@ -78,6 +92,7 @@ cd "$SHERPA_DIR"
 
 rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
+touch "$OUTPUT_DIR/.gitkeep"
 cp -R "$SHERPA_DIR/build-wasm-simd-asr/install/bin/wasm/asr/." "$OUTPUT_DIR/"
 
 cat >"$OUTPUT_DIR/MODEL.txt" <<EOF

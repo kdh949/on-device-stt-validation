@@ -7,9 +7,11 @@
 - [x] 생성된 WASM 데모 정적 서버 실행 스크립트 작성
 - [x] 실행 방법 README 정리
 - [x] 스크립트 문법 검증
+- [x] CMake 미설치 환경에서 빌드가 이어지도록 로컬 도구 설치 처리
 
 ## 완료 기록
 
 | Task | 커밋 메시지 | 검증 |
 | --- | --- | --- |
 | sherpa-onnx WASM 한국어 테스트 전환 | `feat: sherpa-onnx 한국어 WASM 테스트 환경 구현` | `npm run verify` 통과 |
+| CMake 미설치 환경 보완 | `feat: sherpa-onnx WASM 빌드 자동 도구 설치 구현` | `npm run setup`, `npm run verify` 통과 |
