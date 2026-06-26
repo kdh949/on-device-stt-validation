@@ -8,6 +8,8 @@ WASM pthread 실행에 필요한 `SharedArrayBuffer`를 사용할 수 있도록 
 
 - 기본값: `sherpa-onnx-zipformer-korean-2024-06-24`
 - 정확도 우선: Silero VAD로 발화 구간을 자르고 offline Korean Zipformer로 인식
+- 실시간 표시: int8 streaming Korean Zipformer로 partial transcript를 먼저 표시하고, VAD 구간은 offline 모델로 final 보정
+- 정확도 보정: 입력 RMS 정규화, DC offset 제거, VAD 구간 padding, 낮은 확신 결과 재디코딩, decode/queue 상태 표시를 적용
 - 기존 streaming 비교가 필요하면 `SHERPA_DEMO_MODE=streaming npm run setup` 사용
 - 기본 빌드는 정확도 우선 `fp32` ONNX 파일을 사용
 
@@ -24,6 +26,19 @@ npm run setup
 
 ```bash
 SHERPA_MODEL_PRECISION=int8 npm run setup
+```
+
+한국어와 영어를 같은 offline final 모델에서 테스트해야 하면 sherpa-onnx의 Cohere Transcribe 14개 언어 int8 모델을 선택할 수 있습니다. 이 모델은 `encoder.int8.onnx.data`가 약 2.5GB라 초기 다운로드와 브라우저 로딩이 훨씬 무겁습니다.
+
+```bash
+SHERPA_OFFLINE_MODEL_FAMILY=cohere SHERPA_SKIP_UPDATES=1 npm run setup
+```
+
+Cohere 모델로 빌드한 뒤에는 URL에 언어를 지정합니다.
+
+```text
+http://127.0.0.1:6006/?lang=ko
+http://127.0.0.1:6006/?lang=en
 ```
 
 이미 `.sherpa-build/`에 Emscripten과 sherpa-onnx가 준비되어 있고 네트워크 갱신 없이 현재 모델만 다시 패킹하려면 아래처럼 실행합니다.
@@ -64,3 +79,4 @@ npm run clean
 
 - sherpa-onnx WASM 빌드 문서: https://k2-fsa.github.io/sherpa/onnx/wasm/build.html
 - sherpa-onnx 한국어 streaming Zipformer 모델: https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-transducer/zipformer-transducer-models.html#sherpa-onnx-streaming-zipformer-korean-2024-06-16-korean
+- sherpa-onnx Cohere Transcribe 모델: https://k2-fsa.github.io/sherpa/onnx/cohere_transcribe/pretrained.html

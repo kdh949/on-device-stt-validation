@@ -6,6 +6,8 @@ WORK_DIR="${SHERPA_WORK_DIR:-"$ROOT_DIR/.sherpa-build"}"
 OUTPUT_DIR="${SHERPA_OUTPUT_DIR:-"$ROOT_DIR/public/sherpa-ko-wasm"}"
 DEMO_MODE="${SHERPA_DEMO_MODE:-vad-asr}"
 MODEL_PRECISION="${SHERPA_MODEL_PRECISION:-fp32}"
+MODEL_PRECISION_LABEL="$MODEL_PRECISION"
+OFFLINE_MODEL_FAMILY="${SHERPA_OFFLINE_MODEL_FAMILY:-zipformer}"
 SKIP_UPDATES="${SHERPA_SKIP_UPDATES:-0}"
 
 EMSDK_DIR="$WORK_DIR/emsdk"
@@ -25,6 +27,11 @@ OFFLINE_MODEL_NAME="sherpa-onnx-zipformer-korean-2024-06-24"
 OFFLINE_MODEL_ARCHIVE="$OFFLINE_MODEL_NAME.tar.bz2"
 OFFLINE_MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$OFFLINE_MODEL_ARCHIVE"
 OFFLINE_MODEL_DIR="$VAD_ASR_ASSETS_DIR/$OFFLINE_MODEL_NAME"
+
+COHERE_MODEL_NAME="sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01"
+COHERE_MODEL_ARCHIVE="$COHERE_MODEL_NAME.tar.bz2"
+COHERE_MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$COHERE_MODEL_ARCHIVE"
+COHERE_MODEL_DIR="$VAD_ASR_ASSETS_DIR/$COHERE_MODEL_NAME"
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -101,12 +108,6 @@ prepare_vad_asr_assets() {
   mkdir -p "$VAD_ASR_ASSETS_DIR"
   cd "$VAD_ASR_ASSETS_DIR"
 
-  if [ ! -d "$OFFLINE_MODEL_DIR" ]; then
-    download_file "$OFFLINE_MODEL_URL" "$OFFLINE_MODEL_ARCHIVE"
-    tar xvf "$OFFLINE_MODEL_ARCHIVE"
-    rm -f "$OFFLINE_MODEL_ARCHIVE"
-  fi
-
   if [ ! -f "$SILERO_VAD_MODEL" ]; then
     download_file "$SILERO_VAD_URL" "$SILERO_VAD_MODEL"
   fi
@@ -120,30 +121,73 @@ prepare_vad_asr_assets() {
   fi
 
   cd "$VAD_ASR_ASSETS_DIR"
-  select_model_files
 
   rm -f transducer-encoder.onnx transducer-decoder.onnx transducer-joiner.onnx tokens.txt silero_vad.onnx
   rm -f streaming-encoder.onnx streaming-decoder.onnx streaming-joiner.onnx streaming-tokens.txt
-  cp "$OFFLINE_MODEL_DIR/$MODEL_ENCODER" transducer-encoder.onnx
-  cp "$OFFLINE_MODEL_DIR/$MODEL_DECODER" transducer-decoder.onnx
-  cp "$OFFLINE_MODEL_DIR/$MODEL_JOINER" transducer-joiner.onnx
-  cp "$OFFLINE_MODEL_DIR/tokens.txt" tokens.txt
+  rm -f encoder.int8.onnx encoder.int8.onnx.data decoder.int8.onnx
+
+  case "$OFFLINE_MODEL_FAMILY" in
+    zipformer)
+      if [ ! -d "$OFFLINE_MODEL_DIR" ]; then
+        download_file "$OFFLINE_MODEL_URL" "$OFFLINE_MODEL_ARCHIVE"
+        tar xvf "$OFFLINE_MODEL_ARCHIVE"
+        rm -f "$OFFLINE_MODEL_ARCHIVE"
+      fi
+
+      select_model_files
+      MODEL_PRECISION_LABEL="$MODEL_PRECISION"
+      cp "$OFFLINE_MODEL_DIR/$MODEL_ENCODER" transducer-encoder.onnx
+      cp "$OFFLINE_MODEL_DIR/$MODEL_DECODER" transducer-decoder.onnx
+      cp "$OFFLINE_MODEL_DIR/$MODEL_JOINER" transducer-joiner.onnx
+      cp "$OFFLINE_MODEL_DIR/tokens.txt" tokens.txt
+      MODEL_NAME="$OFFLINE_MODEL_NAME"
+      MODEL_URL="$OFFLINE_MODEL_URL"
+
+      echo "Using $MODEL_PRECISION offline Korean Zipformer files with Silero VAD:"
+      echo "  encoder: $MODEL_ENCODER"
+      echo "  decoder: $MODEL_DECODER"
+      echo "  joiner:  $MODEL_JOINER"
+      ;;
+    cohere)
+      if [ ! -d "$COHERE_MODEL_DIR" ]; then
+        download_file "$COHERE_MODEL_URL" "$COHERE_MODEL_ARCHIVE"
+        tar xvf "$COHERE_MODEL_ARCHIVE"
+        rm -f "$COHERE_MODEL_ARCHIVE"
+      fi
+
+      MODEL_PRECISION_LABEL="cohere-int8"
+      MODEL_ENCODER="encoder.int8.onnx"
+      MODEL_DECODER="decoder.int8.onnx"
+      MODEL_JOINER="none"
+      cp "$COHERE_MODEL_DIR/encoder.int8.onnx" encoder.int8.onnx
+      cp "$COHERE_MODEL_DIR/encoder.int8.onnx.data" encoder.int8.onnx.data
+      cp "$COHERE_MODEL_DIR/decoder.int8.onnx" decoder.int8.onnx
+      cp "$COHERE_MODEL_DIR/tokens.txt" tokens.txt
+      MODEL_NAME="$COHERE_MODEL_NAME"
+      MODEL_URL="$COHERE_MODEL_URL"
+
+      echo "Using Cohere Transcribe 14-language int8 files with Silero VAD:"
+      echo "  encoder: encoder.int8.onnx (+ encoder.int8.onnx.data)"
+      echo "  decoder: decoder.int8.onnx"
+      echo "  language: set at runtime with ?lang=ko or ?lang=en"
+      ;;
+    *)
+      echo "Unsupported SHERPA_OFFLINE_MODEL_FAMILY: $OFFLINE_MODEL_FAMILY" >&2
+      echo "Expected one of: zipformer, cohere" >&2
+      exit 1
+      ;;
+  esac
+
   cp "$SILERO_VAD_MODEL" silero_vad.onnx
   cp "$STREAMING_MODEL_DIR/encoder-epoch-99-avg-1.int8.onnx" streaming-encoder.onnx
   cp "$STREAMING_MODEL_DIR/decoder-epoch-99-avg-1.onnx" streaming-decoder.onnx
   cp "$STREAMING_MODEL_DIR/joiner-epoch-99-avg-1.int8.onnx" streaming-joiner.onnx
   cp "$STREAMING_MODEL_DIR/tokens.txt" streaming-tokens.txt
 
-  echo "Using $MODEL_PRECISION offline Korean model files with Silero VAD:"
-  echo "  encoder: $MODEL_ENCODER"
-  echo "  decoder: $MODEL_DECODER"
-  echo "  joiner:  $MODEL_JOINER"
   echo "Using int8 streaming Korean model files for realtime partials"
 
   BUILD_SCRIPT="./build-wasm-simd-vad-asr.sh"
   BUILD_OUTPUT_DIR="$SHERPA_DIR/build-wasm-simd-vad-asr/install/bin/wasm/vad-asr"
-  MODEL_NAME="$OFFLINE_MODEL_NAME"
-  MODEL_URL="$OFFLINE_MODEL_URL"
   PARTIAL_MODEL_NAME="$STREAMING_MODEL_NAME"
   MODEL_RUNTIME="sherpa-onnx WebAssembly VAD + offline ASR"
 }
@@ -224,7 +268,7 @@ Model: $MODEL_NAME
 Source: $MODEL_URL
 Language: Korean
 Demo mode: $DEMO_MODE
-Precision: $MODEL_PRECISION
+Precision: $MODEL_PRECISION_LABEL
 Encoder: $MODEL_ENCODER
 Decoder: $MODEL_DECODER
 Joiner: $MODEL_JOINER

@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR hybrid realtime tuning v2"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR layered accuracy tuning v3"
 
 STATE_BLOCK = """let vad = null;
 let buffer = null;
@@ -28,12 +28,28 @@ let decodeCount = 0;
 let totalDecodeMs = 0;
 let lastPartialText = '';
 let lastPartialRenderAt = 0;
+let layerStatusElement = null;
+let lastLayerStatusRenderAt = 0;
+let droppedDecodeSegments = 0;
+let lowConfidenceRedecodeCount = 0;
+let emptyFinalCount = 0;
+let audioPreprocessStats = {
+  noiseFloorRms: 0.006,
+  inputRms: 0,
+  outputRms: 0,
+  peak: 0,
+  gain: 1,
+};
 
-const tailPaddingSamples = Math.round(0.35 * expectedSampleRate);
-const minDecodeSamples = Math.round(0.45 * expectedSampleRate);
-const maxDecodeQueue = 8;
+const leftPaddingSamples = Math.round(0.20 * expectedSampleRate);
+const tailPaddingSamples = Math.round(0.50 * expectedSampleRate);
+const minDecodeSamples = Math.round(0.70 * expectedSampleRate);
+const redecodePaddingSamples = Math.round(0.35 * expectedSampleRate);
+const maxDecodeQueue = 10;
+const partialRenderIntervalMs = 70;
+const partialDecodeLoopsPerChunk = 8;
 
-// Codex patch: Korean VAD-ASR hybrid realtime tuning v2.
+// Codex patch: Korean VAD-ASR layered accuracy tuning v3.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -42,14 +58,239 @@ function getWorkerThreadCount() {
 function renderResults() {
   textArea.value = getDisplayResult();
   textArea.scrollTop = textArea.scrollHeight;
+  renderLayerStatus(false);
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function rmsToDb(rms) {
+  return 20 * Math.log10(Math.max(rms, 0.00001));
+}
+
+function measureAudio(samples) {
+  if (samples.length === 0) {
+    return {mean: 0, rms: 0, peak: 0};
+  }
+
+  let sum = 0;
+  let peak = 0;
+  for (let i = 0; i < samples.length; ++i) {
+    const sample = samples[i];
+    sum += sample;
+    peak = Math.max(peak, Math.abs(sample));
+  }
+
+  const mean = sum / samples.length;
+  let centeredSum = 0;
+  for (let i = 0; i < samples.length; ++i) {
+    const centered = samples[i] - mean;
+    centeredSum += centered * centered;
+  }
+
+  return {
+    mean,
+    rms: Math.sqrt(centeredSum / samples.length),
+    peak,
+  };
+}
+
+function preprocessSamples(input) {
+  const stats = measureAudio(input);
+  const currentNoiseFloor = audioPreprocessStats.noiseFloorRms;
+  const silenceGate = Math.max(0.004, currentNoiseFloor * 1.6);
+  const isLikelySilence = stats.rms < silenceGate;
+
+  if (isLikelySilence) {
+    audioPreprocessStats.noiseFloorRms =
+        0.96 * currentNoiseFloor + 0.04 * Math.max(stats.rms, 0.001);
+  } else {
+    audioPreprocessStats.noiseFloorRms =
+        0.995 * currentNoiseFloor + 0.005 * Math.min(stats.rms, 0.03);
+  }
+
+  const effectiveRms = Math.max(
+      stats.rms, audioPreprocessStats.noiseFloorRms * 1.2, 0.001);
+  let gain = clamp(0.075 / effectiveRms, 0.80, 3.20);
+  if (isLikelySilence) {
+    gain = Math.min(gain, 1.25);
+  }
+  if (stats.peak > 0 && stats.peak * gain > 0.98) {
+    gain = Math.max(0.60, 0.98 / stats.peak);
+  }
+
+  const output = new Float32Array(input.length);
+  const softGate = Math.max(0.0015, audioPreprocessStats.noiseFloorRms * 0.45);
+  let outputPeak = 0;
+  let outputSum = 0;
+  for (let i = 0; i < input.length; ++i) {
+    let sample = (input[i] - stats.mean) * gain;
+    if (isLikelySilence && Math.abs(sample) < softGate) {
+      sample *= 0.2;
+    }
+    sample = clamp(sample, -0.98, 0.98);
+    output[i] = sample;
+    outputPeak = Math.max(outputPeak, Math.abs(sample));
+    outputSum += sample * sample;
+  }
+
+  audioPreprocessStats.inputRms = stats.rms;
+  audioPreprocessStats.outputRms =
+      output.length === 0 ? 0 : Math.sqrt(outputSum / output.length);
+  audioPreprocessStats.peak = outputPeak;
+  audioPreprocessStats.gain = gain;
+  return output;
+}
+
+function ensureLayerStatusElement() {
+  if (layerStatusElement != null) {
+    return layerStatusElement;
+  }
+
+  layerStatusElement = document.createElement('div');
+  layerStatusElement.id = 'accuracyLayerStatus';
+  layerStatusElement.style.cssText =
+      'margin: 0.6rem 0 0; padding: 0.65rem 0.75rem; border: 1px solid #dee2e6; ' +
+      'border-radius: 8px; background: #f8f9fa; color: #495057; text-align: left; ' +
+      'font-size: 0.88rem; line-height: 1.45;';
+
+  const host = textArea.parentNode;
+  if (host) {
+    host.appendChild(layerStatusElement);
+  }
+  return layerStatusElement;
+}
+
+function renderLayerStatus(force, detail = '') {
+  const now = performance.now();
+  if (!force && now - lastLayerStatusRenderAt < 180) {
+    return;
+  }
+
+  const element = ensureLayerStatusElement();
+  if (!element) {
+    return;
+  }
+
+  const avgDecodeMs = decodeCount === 0 ? 0 : totalDecodeMs / decodeCount;
+  const inputDb = rmsToDb(audioPreprocessStats.inputRms);
+  const outputDb = rmsToDb(audioPreprocessStats.outputRms);
+  const noiseDb = rmsToDb(audioPreprocessStats.noiseFloorRms);
+  const stateText = detail.length > 0 ? `${detail} · ` : '';
+  element.textContent =
+      `${stateText}lang ${getRecognitionLanguage()} · 전처리 ${inputDb.toFixed(0)}→${outputDb.toFixed(0)} dB ` +
+      `(noise ${noiseDb.toFixed(0)} dB, gain ${audioPreprocessStats.gain.toFixed(2)}x), ` +
+      `queue ${decodeQueue.length}, final ${decodeCount}, ` +
+      `avg decode ${avgDecodeMs.toFixed(0)} ms, retry ${lowConfidenceRedecodeCount}, ` +
+      `empty ${emptyFinalCount}, dropped ${droppedDecodeSegments}`;
+  lastLayerStatusRenderAt = now;
+}
+
+function normalizeKoreanTranscript(text) {
+  return (text || '')
+      .replace(/\\s+/g, ' ')
+      .replace(/\\s+([,.?!:;])/g, '$1')
+      .trim();
+}
+
+function getRecognitionLanguage() {
+  const params = new URLSearchParams(window.location.search);
+  const queryLanguage = params.get('lang');
+  const storedLanguage = localStorage.getItem('sherpa-ko-language');
+  const language = queryLanguage || storedLanguage || 'ko';
+  const supportedLanguages =
+      new Set(['ar', 'de', 'el', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'vi', 'zh']);
+  return supportedLanguages.has(language) ? language : 'ko';
+}
+
+window.setSherpaRecognitionLanguage = function(language) {
+  localStorage.setItem('sherpa-ko-language', language);
+  console.info(`sherpa recognition language set to ${language}. Reload the page.`);
+};
+
+function getCompactText(text) {
+  return normalizeKoreanTranscript(text).replace(/\\s/g, '');
+}
+
+function isDecodeStatusText(text) {
+  return text.startsWith('final 디코딩') ||
+      text.startsWith('보정 재시도') ||
+      text.startsWith('인식 대기');
+}
+
+function padSamples(samples, leftSamples, rightSamples) {
+  const targetLength =
+      Math.max(samples.length + leftSamples + rightSamples, minDecodeSamples);
+  const output = new Float32Array(targetLength);
+  output.set(samples, leftSamples);
+  return output;
+}
+
+function scoreTranscriptCandidate(text, durationSeconds) {
+  const normalized = normalizeKoreanTranscript(text);
+  const compact = getCompactText(normalized);
+  if (compact.length === 0) {
+    return 0;
+  }
+
+  const hangulCount = (compact.match(/[가-힣]/g) || []).length;
+  const alphaCount = (compact.match(/[A-Za-z]/g) || []).length;
+  const charsPerSecond = compact.length / Math.max(durationSeconds, 0.1);
+  let score = compact.length + hangulCount * 1.2 + alphaCount * 0.4;
+  if (/([가-힣A-Za-z])\\1{4,}/.test(compact)) {
+    score -= 8;
+  }
+  if (charsPerSecond > 18) {
+    score -= 5;
+  }
+  return score;
+}
+
+function isLowConfidenceResult(text, durationSeconds) {
+  const compact = getCompactText(text);
+  if (durationSeconds > 0.7 && compact.length <= 1) {
+    return true;
+  }
+  if (durationSeconds > 1.2 && compact.length < 3) {
+    return true;
+  }
+  if (/([가-힣A-Za-z])\\1{4,}/.test(compact)) {
+    return true;
+  }
+  const charsPerSecond = compact.length / Math.max(durationSeconds, 0.1);
+  return charsPerSecond > 18;
+}
+
+function decodeOfflineSamples(samples) {
+  const startedAt = performance.now();
+  const stream = recognizer.createStream();
+  stream.acceptWaveform(expectedSampleRate, samples);
+  recognizer.decode(stream);
+  const recognitionResult = recognizer.getResult(stream);
+  if (typeof stream.free === 'function') {
+    stream.free();
+  }
+
+  return {
+    text: normalizeKoreanTranscript(recognitionResult.text || ''),
+    rawText: recognitionResult.text || '',
+    decodeMs: performance.now() - startedAt,
+  };
+}
+
+function chooseBetterResult(primary, fallback, durationSeconds) {
+  const primaryScore = scoreTranscriptCandidate(primary.text, durationSeconds);
+  const fallbackScore = scoreTranscriptCandidate(fallback.text, durationSeconds);
+  return fallbackScore > primaryScore ? fallback : primary;
 }
 
 function createKoreanVad(Module) {
   return createVad(Module, {
     sileroVad: {
       model: './silero_vad.onnx',
-      threshold: 0.42,
-      minSilenceDuration: 0.75,
+      threshold: 0.34,
+      minSilenceDuration: 0.62,
       minSpeechDuration: 0.18,
       maxSpeechDuration: 25,
       windowSize: 512,
@@ -123,19 +364,20 @@ function acceptOnlineSamples(samples) {
 
   let decoded = false;
   let decodeLoops = 0;
-  while (onlineRecognizer.isReady(onlineStream) && decodeLoops < 6) {
+  while (onlineRecognizer.isReady(onlineStream) &&
+         decodeLoops < partialDecodeLoopsPerChunk) {
     onlineRecognizer.decode(onlineStream);
     decoded = true;
     decodeLoops += 1;
   }
 
   const now = performance.now();
-  if (!decoded || now - lastPartialRenderAt < 80) {
+  if (!decoded || now - lastPartialRenderAt < partialRenderIntervalMs) {
     return;
   }
 
   const result = onlineRecognizer.getResult(onlineStream);
-  const text = result.text || '';
+  const text = normalizeKoreanTranscript(result.text || '');
   if (text !== '' && text !== lastPartialText) {
     lastPartialText = text;
     lastResult = `실시간: ${text}`;
@@ -145,11 +387,7 @@ function acceptOnlineSamples(samples) {
 }
 
 function copySegmentSamples(segment) {
-  const source = segment.samples;
-  const targetLength = Math.max(source.length + tailPaddingSamples, minDecodeSamples);
-  const samples = new Float32Array(targetLength);
-  samples.set(source);
-  return samples;
+  return padSamples(segment.samples, leftPaddingSamples, tailPaddingSamples);
 }
 
 function enqueueSegmentForDecode(segment) {
@@ -159,15 +397,19 @@ function enqueueSegmentForDecode(segment) {
 
   if (decodeQueue.length >= maxDecodeQueue) {
     decodeQueue.shift();
+    droppedDecodeSegments += 1;
   }
 
+  const sourceSamples = new Float32Array(segment.samples);
   resetOnlineStream();
   decodeQueue.push({
-    samples: copySegmentSamples(segment),
+    samples: padSamples(sourceSamples, leftPaddingSamples, tailPaddingSamples),
+    sourceSamples,
     queuedAt: performance.now(),
   });
-  lastResult = `인식 대기 (${decodeQueue.length})`;
+  lastResult = `final 디코딩 대기 (${decodeQueue.length})`;
   renderResults();
+  renderLayerStatus(true, 'final queued');
   scheduleDecodePump();
 }
 
@@ -184,7 +426,7 @@ function pumpDecodeQueue() {
   const item = decodeQueue.shift();
   if (!item) {
     isDecodeQueueRunning = false;
-    if (lastResult.startsWith('인식 대기')) {
+    if (isDecodeStatusText(lastResult)) {
       lastResult = '';
       renderResults();
     }
@@ -192,29 +434,51 @@ function pumpDecodeQueue() {
   }
 
   const startedAt = performance.now();
-  const stream = recognizer.createStream();
-  stream.acceptWaveform(expectedSampleRate, item.samples);
-  recognizer.decode(stream);
-  const recognitionResult = recognizer.getResult(stream);
-  stream.free();
+  let decoded = decodeOfflineSamples(item.samples);
+  let usedRedecode = false;
+
+  const duration = item.samples.length / expectedSampleRate;
+  if (isLowConfidenceResult(decoded.text, duration)) {
+    usedRedecode = true;
+    lowConfidenceRedecodeCount += 1;
+    lastResult = `보정 재시도 (${lowConfidenceRedecodeCount})`;
+    renderResults();
+    renderLayerStatus(true, 'low confidence retry');
+    const redecodeSamples = padSamples(
+        item.sourceSamples,
+        leftPaddingSamples + redecodePaddingSamples,
+        tailPaddingSamples + redecodePaddingSamples);
+    const fallback = decodeOfflineSamples(redecodeSamples);
+    decoded = chooseBetterResult(decoded, fallback, duration);
+  }
 
   const decodeMs = performance.now() - startedAt;
   decodeCount += 1;
   totalDecodeMs += decodeMs;
 
-  const duration = item.samples.length / expectedSampleRate;
-  const text = recognitionResult.text || '';
+  const text = decoded.text;
+  if (text === '') {
+    emptyFinalCount += 1;
+  }
+  const queuedMs = startedAt - item.queuedAt;
+  const realtimeRatio = decodeMs / Math.max(duration * 1000, 1);
   let line = `Duration: ${duration.toFixed(3)} seconds`;
   if (text !== '') {
     line += `. Result: ${text}`;
   }
   line += `. Decode: ${decodeMs.toFixed(0)} ms`;
+  line += `. RT: ${realtimeRatio.toFixed(2)}x`;
+  line += `. Wait: ${queuedMs.toFixed(0)} ms`;
+  if (usedRedecode) {
+    line += `. Retry: yes`;
+  }
 
   resultList.push(line);
   renderAudioClip(item.samples, line);
   resetOnlineStream();
-  lastResult = decodeQueue.length > 0 ? `인식 대기 (${decodeQueue.length})` : '';
+  lastResult = decodeQueue.length > 0 ? `final 디코딩 대기 (${decodeQueue.length})` : '';
   renderResults();
+  renderLayerStatus(true, text === '' ? 'empty final' : 'final ready');
 
   setTimeout(pumpDecodeQueue, 0);
 }
@@ -271,9 +535,13 @@ PATCHED_CLEAR_BLOCK = """clearBtn.onclick = function() {
   resultList = [];
   lastResult = '';
   decodeQueue = [];
+  lowConfidenceRedecodeCount = 0;
+  emptyFinalCount = 0;
+  droppedDecodeSegments = 0;
   resetOnlineStream();
   soundClips.innerHTML = '';
   renderResults();
+  renderLayerStatus(true, 'cleared');
 };
 
 """
@@ -297,6 +565,24 @@ PATCHED_RECOGNIZER_CONFIG_BLOCK = """  let config = {
   };
 """
 
+COHERE_MODEL_BLOCK = """  if (fileExists('sense-voice.onnx') == 1) {
+"""
+
+PATCHED_COHERE_MODEL_BLOCK = """  if (fileExists('encoder.int8.onnx') == 1 &&
+      fileExists('decoder.int8.onnx') == 1 &&
+      fileExists('encoder.int8.onnx.data') == 1) {
+    config.decodingMethod = 'greedy_search';
+    config.maxActivePaths = 4;
+    config.modelConfig.cohereTranscribe = {
+      encoder: './encoder.int8.onnx',
+      decoder: './decoder.int8.onnx',
+      language: getRecognitionLanguage(),
+      usePunct: 1,
+      useItn: 1,
+    };
+  } else if (fileExists('sense-voice.onnx') == 1) {
+"""
+
 VAD_INIT_BLOCK = """  vad = createVad(Module);
   console.log('vad is created!', vad);
 """
@@ -315,6 +601,8 @@ CONSTRAINTS_BLOCK = """  const constraints = {audio: true};
 PATCHED_CONSTRAINTS_BLOCK = """  const constraints = {
     audio: {
       channelCount: 1,
+      sampleRate: expectedSampleRate,
+      sampleSize: 16,
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
@@ -419,6 +707,7 @@ PATCHED_STOP_BLOCK = """    stopBtn.onclick = function() {
       decodeQueue = [];
       lastResult = '';
       resetOnlineStream();
+      renderLayerStatus(true, 'stopped');
       console.log('recorder stopped');
 """
 
@@ -429,6 +718,7 @@ AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuffer.getC
 
 PATCHED_AUDIO_SAMPLES_BLOCK = """      let samples = new Float32Array(e.inputBuffer.getChannelData(0))
       samples = downsampleBuffer(samples, expectedSampleRate);
+      samples = preprocessSamples(samples);
       acceptOnlineSamples(samples);
       buffer.push(samples);
 """
@@ -461,6 +751,7 @@ def patch(path: Path) -> None:
         PATCHED_RECOGNIZER_CONFIG_BLOCK,
         "recognizer config",
     )
+    text = replace_once(text, COHERE_MODEL_BLOCK, PATCHED_COHERE_MODEL_BLOCK, "cohere model")
     text = replace_once(text, VAD_INIT_BLOCK, PATCHED_VAD_INIT_BLOCK, "vad init")
     text = replace_once(text, CONSTRAINTS_BLOCK, PATCHED_CONSTRAINTS_BLOCK, "constraints")
     text = replace_once(text, AUDIO_SAMPLES_BLOCK, PATCHED_AUDIO_SAMPLES_BLOCK, "audio samples")
