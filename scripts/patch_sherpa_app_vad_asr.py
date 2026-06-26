@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR persistent realtime partial v4"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR rolling offline partial v5"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -91,6 +91,14 @@ let livePartialText = '';
 let livePartialUpdatedAt = 0;
 let partialDecodeCount = 0;
 let partialEmptyCount = 0;
+let liveSpeechChunks = [];
+let liveSpeechSampleCount = 0;
+let liveOfflineDecodeRunning = false;
+let liveOfflineDecodePending = false;
+let liveOfflineDecodeCount = 0;
+let liveOfflineEmptyCount = 0;
+let lastLiveOfflineDecodeAt = 0;
+let liveSpeechGeneration = 0;
 let layerStatusElement = null;
 let lastLayerStatusRenderAt = 0;
 let droppedDecodeSegments = 0;
@@ -111,8 +119,12 @@ const redecodePaddingSamples = Math.round(0.35 * expectedSampleRate);
 const maxDecodeQueue = 10;
 const partialRenderIntervalMs = 70;
 const partialDecodeLoopsPerChunk = 8;
+const minLiveOfflinePartialSamples = Math.round(0.60 * expectedSampleRate);
+const liveOfflinePartialIntervalMs = 650;
+const liveOfflinePartialMaxSamples = Math.round(7.0 * expectedSampleRate);
+const livePartialRightPaddingSamples = Math.round(0.25 * expectedSampleRate);
 
-// Codex patch: Korean VAD-ASR persistent realtime partial v4.
+// Codex patch: Korean VAD-ASR rolling offline partial v5.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -246,7 +258,8 @@ function renderLayerStatus(force, detail = '') {
       `(noise ${noiseDb.toFixed(0)} dB, gain ${audioPreprocessStats.gain.toFixed(2)}x), ` +
       `queue ${decodeQueue.length}, final ${decodeCount}, ` +
       `avg decode ${avgDecodeMs.toFixed(0)} ms, retry ${lowConfidenceRedecodeCount}, ` +
-      `empty ${emptyFinalCount}, partial ${partialDecodeCount}/${partialEmptyCount}, ` +
+      `empty ${emptyFinalCount}, stream ${partialDecodeCount}/${partialEmptyCount}, ` +
+      `live ${liveOfflineDecodeCount}/${liveOfflineEmptyCount}, ` +
       `dropped ${droppedDecodeSegments}`;
   lastLayerStatusRenderAt = now;
 }
@@ -455,6 +468,95 @@ function acceptOnlineSamples(samples) {
   lastPartialRenderAt = now;
 }
 
+function resetLiveSpeechBuffer() {
+  liveSpeechChunks = [];
+  liveSpeechSampleCount = 0;
+  liveOfflineDecodePending = false;
+  liveSpeechGeneration += 1;
+}
+
+function collectLiveSpeechSamples() {
+  const output = new Float32Array(liveSpeechSampleCount);
+  let offset = 0;
+  for (const chunk of liveSpeechChunks) {
+    output.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return output;
+}
+
+function appendLiveSpeechSamples(samples) {
+  if (!recognizer || samples.length === 0) {
+    return;
+  }
+
+  liveSpeechChunks.push(new Float32Array(samples));
+  liveSpeechSampleCount += samples.length;
+  while (liveSpeechSampleCount > liveOfflinePartialMaxSamples &&
+         liveSpeechChunks.length > 1) {
+    const removed = liveSpeechChunks.shift();
+    liveSpeechSampleCount -= removed.length;
+  }
+  scheduleLiveOfflinePartial(false);
+}
+
+function scheduleLiveOfflinePartial(force) {
+  if (!recognizer) {
+    return;
+  }
+  if (liveSpeechSampleCount < minLiveOfflinePartialSamples) {
+    return;
+  }
+
+  const now = performance.now();
+  if (!force && now - lastLiveOfflineDecodeAt < liveOfflinePartialIntervalMs) {
+    return;
+  }
+  if (liveOfflineDecodeRunning) {
+    liveOfflineDecodePending = liveOfflineDecodePending || force;
+    return;
+  }
+
+  liveOfflineDecodeRunning = true;
+  liveOfflineDecodePending = false;
+  lastLiveOfflineDecodeAt = now;
+  const inputSamples = collectLiveSpeechSamples();
+  const decodeGeneration = liveSpeechGeneration;
+
+  setTimeout(() => {
+    try {
+      if (decodeGeneration !== liveSpeechGeneration) {
+        return;
+      }
+      const decodeSamples = padSamples(
+          inputSamples,
+          Math.min(leftPaddingSamples, Math.round(0.12 * expectedSampleRate)),
+          livePartialRightPaddingSamples);
+      const decoded = decodeOfflineSamples(decodeSamples);
+      const text = decoded.text;
+      liveOfflineDecodeCount += 1;
+
+      if (text !== '' && text !== livePartialText) {
+        livePartialText = text;
+        livePartialUpdatedAt = performance.now();
+        renderResults();
+        renderLayerStatus(true, `live partial ${decoded.decodeMs.toFixed(0)} ms`);
+      } else if (text === '') {
+        liveOfflineEmptyCount += 1;
+        renderLayerStatus(true, 'live partial empty');
+      }
+    } catch (error) {
+      console.error('live offline partial decode failed', error);
+      renderLayerStatus(true, 'live partial error');
+    } finally {
+      liveOfflineDecodeRunning = false;
+      if (liveOfflineDecodePending) {
+        scheduleLiveOfflinePartial(true);
+      }
+    }
+  }, 0);
+}
+
 function copySegmentSamples(segment) {
   return padSamples(segment.samples, leftPaddingSamples, tailPaddingSamples);
 }
@@ -476,6 +578,7 @@ function enqueueSegmentForDecode(segment) {
     sourceSamples,
     queuedAt: performance.now(),
   });
+  resetLiveSpeechBuffer();
   lastResult = `final 디코딩 대기 (${decodeQueue.length})`;
   renderResults();
   renderLayerStatus(true, 'final queued');
@@ -525,7 +628,12 @@ function pumpDecodeQueue() {
   decodeCount += 1;
   totalDecodeMs += decodeMs;
 
-  const text = decoded.text;
+  let text = decoded.text;
+  let usedLivePartialFallback = false;
+  if (text === '' && livePartialText !== '') {
+    text = livePartialText;
+    usedLivePartialFallback = true;
+  }
   if (text === '') {
     emptyFinalCount += 1;
   }
@@ -540,6 +648,9 @@ function pumpDecodeQueue() {
   line += `. Wait: ${queuedMs.toFixed(0)} ms`;
   if (usedRedecode) {
     line += `. Retry: yes`;
+  }
+  if (usedLivePartialFallback) {
+    line += `. Fallback: live partial`;
   }
 
   resultList.push(line);
@@ -609,6 +720,11 @@ PATCHED_CLEAR_BLOCK = """clearBtn.onclick = function() {
   livePartialUpdatedAt = 0;
   partialDecodeCount = 0;
   partialEmptyCount = 0;
+  resetLiveSpeechBuffer();
+  liveOfflineDecodeRunning = false;
+  liveOfflineDecodeCount = 0;
+  liveOfflineEmptyCount = 0;
+  lastLiveOfflineDecodeAt = 0;
   decodeQueue = [];
   lowConfidenceRedecodeCount = 0;
   emptyFinalCount = 0;
@@ -686,6 +802,40 @@ PATCHED_CONSTRAINTS_BLOCK = """  const constraints = {
       autoGainControl: true,
     },
   };
+"""
+
+VAD_DETECTED_BLOCK = """        if (vad.isDetected() && !printed) {
+          printed = true;
+          lastResult = 'Speech detected';
+        }
+
+        if (!vad.isDetected()) {
+          printed = false;
+          if (lastResult != '') {
+            resultList.push(lastResult);
+          }
+          lastResult = '';
+        }
+"""
+
+PATCHED_VAD_DETECTED_BLOCK = """        if (vad.isDetected()) {
+          appendLiveSpeechSamples(s);
+          if (!printed) {
+            printed = true;
+            lastResult = '음성 감지: 한글 디코딩 중';
+            renderLayerStatus(true, 'speech detected');
+          }
+        }
+
+        if (!vad.isDetected()) {
+          if (printed) {
+            scheduleLiveOfflinePartial(true);
+          }
+          printed = false;
+          if (lastResult == '음성 감지: 한글 디코딩 중') {
+            lastResult = '';
+          }
+        }
 """
 
 DECODE_BLOCK = """        while (!vad.isEmpty()) {
@@ -786,6 +936,7 @@ PATCHED_STOP_BLOCK = """    stopBtn.onclick = function() {
       lastResult = '';
       livePartialText = '';
       livePartialUpdatedAt = 0;
+      resetLiveSpeechBuffer();
       resetOnlineStream();
       renderLayerStatus(true, 'stopped');
       console.log('recorder stopped');
@@ -836,6 +987,7 @@ def patch(path: Path) -> None:
     text = replace_once(text, VAD_INIT_BLOCK, PATCHED_VAD_INIT_BLOCK, "vad init")
     text = replace_once(text, CONSTRAINTS_BLOCK, PATCHED_CONSTRAINTS_BLOCK, "constraints")
     text = replace_once(text, AUDIO_SAMPLES_BLOCK, PATCHED_AUDIO_SAMPLES_BLOCK, "audio samples")
+    text = replace_once(text, VAD_DETECTED_BLOCK, PATCHED_VAD_DETECTED_BLOCK, "vad detected")
     text = replace_once(text, DECODE_BLOCK, PATCHED_DECODE_BLOCK, "decode block")
     text = replace_once(text, STOP_BLOCK, PATCHED_STOP_BLOCK, "stop block")
     text = text.replace(RENDER_BLOCK, PATCHED_RENDER_BLOCK)
