@@ -9,6 +9,7 @@
 - [x] 스크립트 문법 검증
 - [x] CMake 미설치 환경에서 빌드가 이어지도록 로컬 도구 설치 처리
 - [x] WASM pthread 실행을 위한 cross-origin isolation 정적 서버 구현
+- [x] Clear 이후 다시 Start 가능한 녹음 상태 초기화 패치 구현
 
 ## 완료 기록
 
@@ -17,3 +18,4 @@
 | sherpa-onnx WASM 한국어 테스트 전환 | `feat: sherpa-onnx 한국어 WASM 테스트 환경 구현` | `npm run verify` 통과 |
 | CMake 미설치 환경 보완 | `feat: sherpa-onnx WASM 빌드 자동 도구 설치 구현` | `npm run setup`, `npm run verify` 통과 |
 | WASM 정적 서버 보완 | `feat: sherpa-onnx WASM 격리 헤더 서버 구현` | `npm run verify`, 브라우저 응답 헤더 확인 |
+| Clear 이후 재시작 보완 | `feat: sherpa-onnx 녹음 재시작 안정화 구현` | `npm run verify`, 브라우저 Clear 후 Start 활성 상태 확인 |

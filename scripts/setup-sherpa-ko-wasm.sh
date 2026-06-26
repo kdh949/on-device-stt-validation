@@ -94,6 +94,7 @@ rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
 touch "$OUTPUT_DIR/.gitkeep"
 cp -R "$SHERPA_DIR/build-wasm-simd-asr/install/bin/wasm/asr/." "$OUTPUT_DIR/"
+python3 "$ROOT_DIR/scripts/patch_sherpa_app_asr.py" "$OUTPUT_DIR/app-asr.js"
 
 cat >"$OUTPUT_DIR/MODEL.txt" <<EOF
 Model: $MODEL_NAME
