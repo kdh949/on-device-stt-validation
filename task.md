@@ -30,6 +30,7 @@
 - [x] 연속 발화를 위한 VAD reset과 디코딩 큐 보호 구현
 - [x] recognizer 초기화 상태와 마이크 입력 진단 구현
 - [x] offline recognizer greedy 초기화 안정화 구현
+- [x] 한국어 발화 구간과 입력 전처리 정확도 튜닝 구현
 
 ## 완료 기록
 
@@ -59,3 +60,4 @@
 | 연속 발화 reset/큐 보호 | `feat: 온디바이스 연속 발화 인식 구현` | `npm run verify`, JS 문법 검사와 생성 JS 확인 |
 | recognizer/입력 진단 | `feat: 온디바이스 입력 진단 구현` | `npm run verify`, JS 문법 검사와 서버 JS 확인 |
 | offline recognizer greedy 초기화 | `feat: 온디바이스 디코더 초기화 안정화 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready 확인 |
+| 한국어 발화 정확도 튜닝 | `feat: 온디바이스 한국어 인식 정확도 개선 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready/fallback 확인 |

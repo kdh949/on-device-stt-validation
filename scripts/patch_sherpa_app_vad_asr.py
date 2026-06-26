@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR greedy offline recognizer v11"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR accuracy tuned v12"
 
 DISPLAY_BLOCK = """function getDisplayResult() {
   let i = 0;
@@ -103,6 +103,7 @@ let liveInputFrameCount = 0;
 let liveInputSpeechFrameCount = 0;
 let recorderState = 'initializing';
 let recognizerState = 'initializing';
+let offlineDecoderMode = 'initializing';
 let audioProcessFrameCount = 0;
 let mediaTrackState = 'not requested';
 let runtimeReady = false;
@@ -125,22 +126,22 @@ let audioPreprocessStats = {
   gain: 1,
 };
 
-const leftPaddingSamples = Math.round(0.20 * expectedSampleRate);
-const tailPaddingSamples = Math.round(0.50 * expectedSampleRate);
-const minDecodeSamples = Math.round(0.70 * expectedSampleRate);
-const redecodePaddingSamples = Math.round(0.35 * expectedSampleRate);
+const leftPaddingSamples = Math.round(0.35 * expectedSampleRate);
+const tailPaddingSamples = Math.round(0.90 * expectedSampleRate);
+const minDecodeSamples = Math.round(1.20 * expectedSampleRate);
+const redecodePaddingSamples = Math.round(0.60 * expectedSampleRate);
 const maxDecodeQueue = 10;
 const partialRenderIntervalMs = 70;
-const partialDecodeLoopsPerChunk = 8;
-const minLiveOfflinePartialSamples = Math.round(0.60 * expectedSampleRate);
+const partialDecodeLoopsPerChunk = 10;
+const minLiveOfflinePartialSamples = Math.round(0.90 * expectedSampleRate);
 const liveOfflinePartialIntervalMs = 650;
 const liveOfflinePartialMaxSamples = Math.round(7.0 * expectedSampleRate);
-const livePartialRightPaddingSamples = Math.round(0.25 * expectedSampleRate);
-const liveInputMinRms = 0.006;
-const liveInputMinPeak = 0.035;
-const liveInputSilenceHoldFrames = 8;
+const livePartialRightPaddingSamples = Math.round(0.50 * expectedSampleRate);
+const liveInputMinRms = 0.004;
+const liveInputMinPeak = 0.025;
+const liveInputSilenceHoldFrames = 12;
 
-// Codex patch: Korean VAD-ASR greedy offline recognizer v11.
+// Codex patch: Korean VAD-ASR accuracy tuned v12.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -200,8 +201,8 @@ function measureAudio(samples) {
 function preprocessSamples(input) {
   const stats = measureAudio(input);
   const currentNoiseFloor = audioPreprocessStats.noiseFloorRms;
-  const silenceGate = Math.max(0.004, currentNoiseFloor * 1.6);
-  const isLikelySilence = stats.rms < silenceGate;
+  const isLikelySilence =
+      stats.rms < Math.max(0.0025, currentNoiseFloor * 1.35);
 
   if (isLikelySilence) {
     audioPreprocessStats.noiseFloorRms =
@@ -211,25 +212,16 @@ function preprocessSamples(input) {
         0.995 * currentNoiseFloor + 0.005 * Math.min(stats.rms, 0.03);
   }
 
-  const effectiveRms = Math.max(
-      stats.rms, audioPreprocessStats.noiseFloorRms * 1.2, 0.001);
-  let gain = clamp(0.075 / effectiveRms, 0.80, 3.20);
-  if (isLikelySilence) {
-    gain = Math.min(gain, 1.25);
-  }
+  let gain = isLikelySilence ? 1.0 : clamp(0.035 / Math.max(stats.rms, 0.006), 1.0, 1.8);
   if (stats.peak > 0 && stats.peak * gain > 0.98) {
-    gain = Math.max(0.60, 0.98 / stats.peak);
+    gain = Math.max(0.75, 0.98 / stats.peak);
   }
 
   const output = new Float32Array(input.length);
-  const softGate = Math.max(0.0015, audioPreprocessStats.noiseFloorRms * 0.45);
   let outputPeak = 0;
   let outputSum = 0;
   for (let i = 0; i < input.length; ++i) {
     let sample = (input[i] - stats.mean) * gain;
-    if (isLikelySilence && Math.abs(sample) < softGate) {
-      sample *= 0.2;
-    }
     sample = clamp(sample, -0.98, 0.98);
     output[i] = sample;
     outputPeak = Math.max(outputPeak, Math.abs(sample));
@@ -285,7 +277,7 @@ function renderLayerStatus(force, detail = '') {
   element.textContent =
       `${stateText}lang ${getRecognitionLanguage()} · 전처리 ${inputDb.toFixed(0)}→${outputDb.toFixed(0)} dB ` +
       `(peak ${peakDb.toFixed(0)} dB, noise ${noiseDb.toFixed(0)} dB, gain ${audioPreprocessStats.gain.toFixed(2)}x), ` +
-      `recognizer ${recognizerState}, ` +
+      `recognizer ${recognizerState}, decoder ${offlineDecoderMode}, ` +
       `queue ${decodeQueue.length}, final ${decodeCount}, ` +
       `avg decode ${avgDecodeMs.toFixed(0)} ms, retry ${lowConfidenceRedecodeCount}, ` +
       `empty ${emptyFinalCount}, stream ${partialDecodeCount}/${partialEmptyCount}, ` +
@@ -399,17 +391,17 @@ function createKoreanVad(Module) {
   return createVad(Module, {
     sileroVad: {
       model: './silero_vad.onnx',
-      threshold: 0.34,
-      minSilenceDuration: 0.62,
-      minSpeechDuration: 0.18,
+      threshold: 0.26,
+      minSilenceDuration: 1.05,
+      minSpeechDuration: 0.28,
       maxSpeechDuration: 25,
       windowSize: 512,
     },
     tenVad: {
       model: '',
-      threshold: 0.50,
-      minSilenceDuration: 0.50,
-      minSpeechDuration: 0.25,
+      threshold: 0.42,
+      minSilenceDuration: 0.90,
+      minSpeechDuration: 0.28,
       maxSpeechDuration: 20,
       windowSize: 256,
     },
@@ -871,8 +863,8 @@ RECOGNIZER_CONFIG_BLOCK = """  let config = {
 """
 
 PATCHED_RECOGNIZER_CONFIG_BLOCK = """  let config = {
-    decodingMethod: 'greedy_search',
-    maxActivePaths: 4,
+    decodingMethod: 'modified_beam_search',
+    maxActivePaths: 8,
     modelConfig: {
       debug: 0,
       tokens: './tokens.txt',
@@ -890,8 +882,9 @@ INIT_OFFLINE_START_BLOCK = """function initOfflineRecognizer() {
 PATCHED_INIT_OFFLINE_START_BLOCK = """function initOfflineRecognizer() {
   recognizerState = 'loading';
   renderLayerStatus(true, 'offline recognizer loading');
+  let config = null;
   try {
-  let config = {
+  config = {
 """
 
 INIT_OFFLINE_END_BLOCK = """  recognizer = new OfflineRecognizer(config, Module);
@@ -900,14 +893,30 @@ INIT_OFFLINE_END_BLOCK = """  recognizer = new OfflineRecognizer(config, Module)
 
 PATCHED_INIT_OFFLINE_END_BLOCK = """  recognizer = new OfflineRecognizer(config, Module);
   recognizerState = 'ready';
+  offlineDecoderMode = config.decodingMethod || 'default';
   renderLayerStatus(true, 'offline recognizer ready');
   } catch (error) {
+    console.warn('offline recognizer init failed', error);
+    if (config && config.decodingMethod !== 'greedy_search') {
+      try {
+        config.decodingMethod = 'greedy_search';
+        config.maxActivePaths = 4;
+        recognizer = new OfflineRecognizer(config, Module);
+        recognizerState = 'ready';
+        offlineDecoderMode = 'greedy_search fallback';
+        renderLayerStatus(true, 'offline recognizer fallback ready');
+        return;
+      } catch (fallbackError) {
+        console.error('offline recognizer fallback init failed', fallbackError);
+        error = fallbackError;
+      }
+    }
     recognizer = null;
     recognizerState = 'error';
+    offlineDecoderMode = 'error';
     lastResult = `offline recognizer 초기화 실패: ${error?.message || error}`;
     renderResults();
     renderLayerStatus(true, 'offline recognizer error');
-    console.error('offline recognizer init failed', error);
   }
 }
 """
@@ -958,9 +967,9 @@ PATCHED_CONSTRAINTS_BLOCK = """  const constraints = {
       channelCount: 1,
       sampleRate: expectedSampleRate,
       sampleSize: 16,
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
     },
   };
 """
