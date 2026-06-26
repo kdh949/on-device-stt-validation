@@ -7,7 +7,66 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: Korean VAD-ASR layered accuracy tuning v3"
+PATCH_MARKER = "Codex patch: Korean VAD-ASR persistent realtime partial v4"
+
+DISPLAY_BLOCK = """function getDisplayResult() {
+  let i = 0;
+  let ans = '';
+  for (let s in resultList) {
+    if (resultList[s] == '') {
+      continue;
+    }
+
+    if (resultList[s] == 'Speech detected') {
+      ans += '' + i + ': ' + resultList[s];
+      i += 1;
+    } else {
+      ans += ', ' + resultList[s] + '\\n';
+    }
+  }
+
+  if (lastResult.length > 0) {
+    ans += '' + i + ': ' + lastResult + '\\n';
+  }
+  return ans;
+}
+
+"""
+
+PATCHED_DISPLAY_BLOCK = """function getDisplayResult() {
+  let i = 0;
+  let ans = '';
+  for (let s in resultList) {
+    if (resultList[s] == '') {
+      continue;
+    }
+
+    if (resultList[s] == 'Speech detected') {
+      ans += '' + i + ': ' + resultList[s];
+      i += 1;
+    } else {
+      ans += ', ' + resultList[s] + '\\n';
+    }
+  }
+
+  if (livePartialText.length > 0) {
+    if (ans.length > 0 && !ans.endsWith('\\n')) {
+      ans += '\\n';
+    }
+    ans += '' + i + ': 실시간: ' + livePartialText + '\\n';
+    i += 1;
+  }
+
+  if (lastResult.length > 0) {
+    if (ans.length > 0 && !ans.endsWith('\\n')) {
+      ans += '\\n';
+    }
+    ans += '' + i + ': ' + lastResult + '\\n';
+  }
+  return ans;
+}
+
+"""
 
 STATE_BLOCK = """let vad = null;
 let buffer = null;
@@ -28,6 +87,10 @@ let decodeCount = 0;
 let totalDecodeMs = 0;
 let lastPartialText = '';
 let lastPartialRenderAt = 0;
+let livePartialText = '';
+let livePartialUpdatedAt = 0;
+let partialDecodeCount = 0;
+let partialEmptyCount = 0;
 let layerStatusElement = null;
 let lastLayerStatusRenderAt = 0;
 let droppedDecodeSegments = 0;
@@ -49,7 +112,7 @@ const maxDecodeQueue = 10;
 const partialRenderIntervalMs = 70;
 const partialDecodeLoopsPerChunk = 8;
 
-// Codex patch: Korean VAD-ASR layered accuracy tuning v3.
+// Codex patch: Korean VAD-ASR persistent realtime partial v4.
 function getWorkerThreadCount() {
   const hardwareConcurrency = navigator.hardwareConcurrency || 2;
   return Math.max(1, Math.min(4, hardwareConcurrency - 1));
@@ -183,7 +246,8 @@ function renderLayerStatus(force, detail = '') {
       `(noise ${noiseDb.toFixed(0)} dB, gain ${audioPreprocessStats.gain.toFixed(2)}x), ` +
       `queue ${decodeQueue.length}, final ${decodeCount}, ` +
       `avg decode ${avgDecodeMs.toFixed(0)} ms, retry ${lowConfidenceRedecodeCount}, ` +
-      `empty ${emptyFinalCount}, dropped ${droppedDecodeSegments}`;
+      `empty ${emptyFinalCount}, partial ${partialDecodeCount}/${partialEmptyCount}, ` +
+      `dropped ${droppedDecodeSegments}`;
   lastLayerStatusRenderAt = now;
 }
 
@@ -370,6 +434,7 @@ function acceptOnlineSamples(samples) {
     decoded = true;
     decodeLoops += 1;
   }
+  partialDecodeCount += decodeLoops;
 
   const now = performance.now();
   if (!decoded || now - lastPartialRenderAt < partialRenderIntervalMs) {
@@ -380,8 +445,12 @@ function acceptOnlineSamples(samples) {
   const text = normalizeKoreanTranscript(result.text || '');
   if (text !== '' && text !== lastPartialText) {
     lastPartialText = text;
-    lastResult = `실시간: ${text}`;
+    livePartialText = text;
+    livePartialUpdatedAt = now;
     renderResults();
+    renderLayerStatus(true, 'partial ready');
+  } else if (text === '') {
+    partialEmptyCount += 1;
   }
   lastPartialRenderAt = now;
 }
@@ -476,6 +545,8 @@ function pumpDecodeQueue() {
   resultList.push(line);
   renderAudioClip(item.samples, line);
   resetOnlineStream();
+  livePartialText = '';
+  livePartialUpdatedAt = 0;
   lastResult = decodeQueue.length > 0 ? `final 디코딩 대기 (${decodeQueue.length})` : '';
   renderResults();
   renderLayerStatus(true, text === '' ? 'empty final' : 'final ready');
@@ -534,6 +605,10 @@ CLEAR_BLOCK = """clearBtn.onclick = function() {
 PATCHED_CLEAR_BLOCK = """clearBtn.onclick = function() {
   resultList = [];
   lastResult = '';
+  livePartialText = '';
+  livePartialUpdatedAt = 0;
+  partialDecodeCount = 0;
+  partialEmptyCount = 0;
   decodeQueue = [];
   lowConfidenceRedecodeCount = 0;
   emptyFinalCount = 0;
@@ -709,6 +784,8 @@ PATCHED_STOP_BLOCK = """    stopBtn.onclick = function() {
       buffer.reset();
       decodeQueue = [];
       lastResult = '';
+      livePartialText = '';
+      livePartialUpdatedAt = 0;
       resetOnlineStream();
       renderLayerStatus(true, 'stopped');
       console.log('recorder stopped');
@@ -746,6 +823,7 @@ def patch(path: Path) -> None:
         print(f"{path}: already patched")
         return
 
+    text = replace_once(text, DISPLAY_BLOCK, PATCHED_DISPLAY_BLOCK, "display block")
     text = replace_once(text, STATE_BLOCK, PATCHED_STATE_BLOCK, "state block")
     text = replace_once(text, CLEAR_BLOCK, PATCHED_CLEAR_BLOCK, "clear block")
     text = replace_once(

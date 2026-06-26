@@ -23,6 +23,7 @@
 - [x] 온디바이스 streaming partial과 offline final 하이브리드 인식 구현
 - [x] 온디바이스 STT 정확도 보정 레이어와 다국어 모델 확장 옵션 구현
 - [x] 한국어 Zipformer BPE 토크나이저 설정 수정
+- [x] 실시간 partial transcript 표시 상태 분리
 
 ## 완료 기록
 
@@ -45,3 +46,4 @@
 | 온디바이스 하이브리드 실시간 인식 | `feat: 온디바이스 실시간 부분 인식 구현` | `npm run verify`, hybrid VAD-ASR WASM 산출물 재빌드 확인 |
 | 정확도 보정 레이어/다국어 확장 | `feat: 온디바이스 STT 정확도 보정 레이어 구현` | `npm run verify`, VAD-ASR 패치 JS 문법 검사 통과 |
 | 한국어 BPE 토크나이저 보정 | `feat: 온디바이스 한국어 토크나이저 설정 구현` | `npm run verify`, VAD-ASR WASM 산출물 재패킹 확인 |
+| 실시간 partial 표시 분리 | `feat: 온디바이스 실시간 한글 표시 구현` | `npm run verify`, VAD-ASR 패치 JS 문법 검사 통과 |
