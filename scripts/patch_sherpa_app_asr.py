@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 
 
-PATCH_MARKER = "Codex patch: visible pipeline progress v6"
+PATCH_MARKER = "Codex patch: endpoint independent soft segmentation v7"
 
 CLEAR_BLOCK = """clearBtn.onclick = function() {
   resetSession();
@@ -101,8 +101,14 @@ let maxDecodeMs = 0;
 let lastAudioMs = 0;
 let maxQueueLength = 0;
 let droppedAudioChunks = 0;
+let currentInputDb = -100;
+let currentSilenceMs = 0;
+let lastSpeechAt = 0;
+let segmentCount = 0;
 
 const maxPendingAudioChunks = 16;
+const localSpeechThresholdDb = -48;
+const softSegmentSilenceMs = 550;
 const pipelineSteps = [
   {id: 'model', label: '모델'},
   {id: 'runtime', label: '런타임'},
@@ -113,12 +119,13 @@ const pipelineSteps = [
   {id: 'queue', label: '큐'},
   {id: 'decoding', label: '디코딩'},
   {id: 'result', label: '결과'},
+  {id: 'segment', label: '구간화'},
   {id: 'stopped', label: '중지'},
   {id: 'error', label: '오류'},
 ];
 let pipelineState = createInitialPipelineState();
 
-// Codex patch: visible pipeline progress v6.
+// Codex patch: endpoint independent soft segmentation v7.
 function createInitialPipelineState() {
   const state = {};
   for (const step of pipelineSteps) {
@@ -342,7 +349,10 @@ function renderLatencyMetrics() {
       `audio ${lastAudioMs.toFixed(0)} ms, ` +
       `RT ${realtimeRatio.toFixed(2)}x, ` +
       `queue ${pendingAudioChunks.length}/${maxQueueLength}, ` +
-      `dropped ${droppedAudioChunks}`;
+      `dropped ${droppedAudioChunks}, ` +
+      `level ${currentInputDb.toFixed(0)} dB, ` +
+      `silence ${currentSilenceMs.toFixed(0)} ms, ` +
+      `segments ${segmentCount}`;
 }
 
 function resetLatencyState() {
@@ -355,6 +365,10 @@ function resetLatencyState() {
   lastAudioMs = 0;
   maxQueueLength = 0;
   droppedAudioChunks = 0;
+  currentInputDb = -100;
+  currentSilenceMs = 0;
+  lastSpeechAt = 0;
+  segmentCount = 0;
   renderLatencyMetrics();
 }
 
@@ -401,6 +415,44 @@ function flushLastResult() {
     resultList.push(lastResult);
     lastResult = '';
   }
+}
+
+function calculateAudioDb(samples) {
+  let squareSum = 0;
+  for (let i = 0; i < samples.length; ++i) {
+    squareSum += samples[i] * samples[i];
+  }
+
+  const rms = Math.sqrt(squareSum / Math.max(samples.length, 1));
+  return 20 * Math.log10(Math.max(rms, 0.00001));
+}
+
+function updateAudioActivity(samples) {
+  currentInputDb = calculateAudioDb(samples);
+  const now = performance.now();
+  if (currentInputDb >= localSpeechThresholdDb) {
+    lastSpeechAt = now;
+    currentSilenceMs = 0;
+    setStepState('audio', 'active', `${currentInputDb.toFixed(0)} dB`);
+    return;
+  }
+
+  currentSilenceMs = lastSpeechAt == 0 ? 0 : now - lastSpeechAt;
+  const state = currentSilenceMs >= softSegmentSilenceMs ? 'done' : 'active';
+  setStepState(
+      'audio',
+      state,
+      `${currentInputDb.toFixed(0)} dB / silence ${currentSilenceMs.toFixed(0)} ms`);
+}
+
+function finalizeSegment(reason) {
+  flushLastResult();
+  resetRecognizerStream();
+  segmentCount += 1;
+  setMultipleStepStates([
+    ['segment', 'done', `${reason} #${segmentCount}`],
+    ['recognizer', 'done', 'ready'],
+  ]);
 }
 
 function queueAudioSamples(samples) {
@@ -514,18 +566,26 @@ function processSamples(samples) {
   if (result.length > 0 && lastResult != result) {
     lastResult = result;
     setStepState('result', 'active', 'partial');
+    setStepState('segment', 'active', 'collecting');
   }
 
-  if (isEndpoint) {
-    flushLastResult();
+  const shouldSoftSegment =
+      !isEndpoint && lastResult.length > 0 && currentSilenceMs >= softSegmentSilenceMs;
+  if ((isEndpoint && lastResult.length > 0) || shouldSoftSegment) {
+    const reason = isEndpoint ? 'endpoint' : 'local silence';
+    finalizeSegment(reason);
+    setStepState('result', 'done', reason);
+  } else if (isEndpoint) {
     resetRecognizerStream();
-    setStepState('result', 'done', 'endpoint');
+    setStepState('segment', 'done', 'endpoint empty');
   }
 
   renderResult();
 }
 
 function recordSamples(samples) {
+  updateAudioActivity(samples);
+
   let buf = new Int16Array(samples.length);
   for (var i = 0; i < samples.length; ++i) {
     let s = samples[i];
@@ -540,7 +600,6 @@ function recordSamples(samples) {
 
   leftchannel.push(buf);
   recordingLength += samples.length;
-  setStepState('audio', 'active', `${Math.round(samples.length / expectedSampleRate * 1000)} ms`);
 }
 
 function resetSession() {
@@ -621,6 +680,7 @@ START_BLOCK = """    startBtn.onclick = async function() {
         ['queue', 'pending', 'waiting'],
         ['decoding', 'pending', 'waiting'],
         ['result', 'pending', 'waiting'],
+        ['segment', 'pending', 'endpoint optional'],
         ['stopped', 'pending', ''],
         ['error', 'pending', ''],
       ]);
@@ -652,6 +712,7 @@ STOP_BLOCK = """    stopBtn.onclick = function() {
         ['audio', 'done', 'flushed'],
         ['queue', 'pending', 'cleared'],
         ['decoding', 'done', 'idle'],
+        ['segment', 'done', 'stopped'],
         ['stopped', 'done', 'saved wav'],
       ]);
 

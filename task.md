@@ -14,6 +14,7 @@
 - [x] 라이브 마이크 인식을 위한 recognizer stream 재사용 패치 구현
 - [x] decode latency와 큐 상태 측정 및 backpressure 처리 구현
 - [x] 진행 단계 표시와 정적 서버 캐시 무효화 구현
+- [x] endpoint 독립 로컬 구간화로 다음 발화 준비 개선
 
 ## 완료 기록
 
@@ -27,3 +28,4 @@
 | stream 재사용 보완 | `feat: sherpa-onnx 라이브 인식 스트림 재사용 구현` | `npm run verify`, JS 문법 검사 통과 |
 | latency/backpressure 보완 | `feat: sherpa-onnx decode latency 측정 구현` | `npm run verify`, JS 문법 검사 통과 |
 | 진행 단계 표시/캐시 보완 | `feat: sherpa-onnx 진행 단계 표시 구현` | `npm run verify`, 브라우저 단계 UI 확인 |
+| endpoint 독립 구간화 보완 | `feat: sherpa-onnx 연속 발화 구간화 구현` | `npm run verify`, JS 문법 검사 통과 |
