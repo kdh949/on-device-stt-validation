@@ -9,6 +9,7 @@ public/sherpa-ko-wasm/*
 !public/sherpa-ko-wasm/.gitkeep
 
 # Local logs and temporary files.
+__pycache__/
 *.log
 *.tmp
 *.tsbuildinfo

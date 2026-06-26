@@ -14,4 +14,7 @@ fi
 
 echo "Serving sherpa-onnx Korean WASM demo"
 echo "URL: http://$HOST:$PORT/"
-python3 -m http.server "$PORT" --bind "$HOST" --directory "$OUTPUT_DIR"
+python3 "$ROOT_DIR/scripts/serve-sherpa-ko-wasm.py" \
+  --host "$HOST" \
+  --port "$PORT" \
+  --directory "$OUTPUT_DIR"

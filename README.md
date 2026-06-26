@@ -1,6 +1,7 @@
 # sherpa-onnx WASM 한국어 STT 테스트
 
 이 저장소는 `sherpa-onnx`의 WebAssembly ASR 데모를 한국어 스트리밍 모델로 빌드하고 브라우저에서 테스트하기 위한 최소 래퍼입니다.
+WASM pthread 실행에 필요한 `SharedArrayBuffer`를 사용할 수 있도록 `npm run start`는 COOP/COEP 헤더가 포함된 전용 정적 서버를 실행합니다.
 
 사용 모델:
 
