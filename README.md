@@ -18,10 +18,10 @@ WASM pthread 실행에 필요한 `SharedArrayBuffer`를 사용할 수 있도록 
 
 ## 현재 상태
 
-현재 기본 테스트 URL은 v14 후보 선택 패치 기준입니다.
+현재 기본 테스트 URL은 v15 정량 평가/튜닝 패치 기준입니다.
 
 ```text
-http://127.0.0.1:6009/?v=transcript-candidate-v14
+http://127.0.0.1:6006/?v=quant-eval-v15
 ```
 
 성능은 초기 VAD segment-only 방식보다 확실히 좋아졌습니다. 특히 `Source: live-buffer`가 표시되면 VAD가 잘라낸 짧은 조각 대신 실제 마이크 입력 버퍼를 final 디코딩에 사용한 것입니다. 결과 로그의 `Transcript:` 값은 최종 문장을 어떤 후보에서 선택했는지 보여줍니다.
@@ -33,6 +33,35 @@ Fallback: live-partial | online-partial
 ```
 
 브라우저 상태 패널의 `decoder greedy_search fallback`은 현재 WASM 조합에서 `modified_beam_search` 초기화가 실패해 안정적인 `greedy_search`로 자동 복구됐다는 뜻입니다. 이 상태에서도 입력 버퍼링과 후보 선택 레이어 덕분에 체감 인식률은 개선됐지만, Chrome Web Speech API 수준의 한국어 정확도까지 보장되는 것은 아닙니다.
+
+v15부터는 브라우저에 `실험 설정`과 `평가` 패널을 추가합니다. 정답 문장을 `Reference transcript`에 입력하면 final 결과마다 CER, normalized CER, edit distance, decode latency, RT ratio, fallback 여부, dropped segment, 현재 튜닝 snapshot을 기록합니다. `Expected keywords`, `Expected command`, `Command phrases`를 함께 입력하면 keyword recall, slide-control accuracy, command false positive rate도 계산합니다. 평가 로그는 JSON/CSV로 내보낼 수 있고, 같은 reference/test case끼리 요약 비교됩니다.
+
+`실험 설정` 패널에서는 VAD threshold/silence/speech duration, live input RMS/peak, padding, partial interval, live buffer 길이, decode queue, DSP on/off, input pipeline, recognizer thread 수, decoder method, max active paths, hotword 후보를 조정할 수 있습니다. `Copy URL`은 현재 설정을 query parameter로 복사하므로 같은 조건을 다시 열 수 있습니다.
+
+DSP A/B 테스트는 아래처럼 URL로도 지정할 수 있습니다.
+
+```text
+http://127.0.0.1:6006/?browser-dsp=on
+http://127.0.0.1:6006/?browser-dsp=off
+```
+
+입력 파이프라인도 브라우저에서 `scriptProcessor`와 `audioWorklet`을 바꿔 비교할 수 있습니다.
+
+```text
+http://127.0.0.1:6006/?input-pipeline=audioWorklet
+```
+
+`modified_beam_search` 초기화 실패 시에는 config snapshot, 모델 파일 존재 여부, tokenizer/model family, exception message가 console과 평가 로그에 남습니다. 실패하면 기존처럼 `greedy_search`로 fallback하지만, 결과 로그에는 `decoderFallback=true`로 기록됩니다. Hotword 후보는 `modified_beam_search`가 성공하는 환경에서 contextual biasing 실험용으로 사용합니다.
+
+평가 표의 지표명 옆 `i` 버튼에 마우스를 올리거나 키보드 focus를 주면 각 지표 설명, 평가 목적, 좋은 모델의 기준값을 볼 수 있습니다. 주요 기준은 다음과 같습니다.
+
+- `CER`: 문자 오류율입니다. 조용한 환경의 한국어 명령/짧은 문장은 5-10% 이하가 목표입니다.
+- `norm CER`: 띄어쓰기 영향을 줄인 문자 오류율입니다. 좋은 모델은 3-8% 이하가 목표입니다.
+- `decode`, `RT`: final decode 시간과 실시간 배율입니다. 짧은 명령은 300-800ms 이하, RT는 1.0x 미만이 좋습니다.
+- `partial latency`: 발화 시작부터 첫 partial 표시까지입니다. 300-700ms 이하가 좋고 1초 초과는 개선 대상입니다.
+- `keyword recall`: 기대 키워드 보존율입니다. 제품명/사람 이름/도메인 단어는 90-95% 이상이 좋습니다.
+- `slide acc`: 슬라이드 제어 명령 정답률입니다. 실제 조작 용도는 95% 이상이 좋습니다.
+- `cmd FPR`: 명령이 아닌 발화를 명령으로 오인한 비율입니다. 1-2% 이하, 중요한 제어는 0%에 가까운 값이 좋습니다.
 
 ## 준비
 
@@ -94,6 +123,8 @@ http://127.0.0.1:6006/
 - `vad/live 길이`: VAD 조각과 실제 live buffer 길이 비교
 - `Transcript`: 최종 채택된 transcript 후보
 - `Fallback`: offline final 대신 partial 후보가 채택된 경우 표시
+- `DSP`, `Pipeline`, `DecoderFallback`: A/B 조건과 decoder fallback 여부
+- 평가 패널의 `CER`, `norm CER`, `decode`, `RT`, `fallback`, `dropped`, `partial latency`, `keyword recall`, `slide acc`, `cmd FPR`: 설정별 정량 비교 지표
 
 ## 정리
 

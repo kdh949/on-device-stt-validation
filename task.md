@@ -34,6 +34,12 @@
 - [x] 전체 발화 버퍼 기반 final 디코딩 구현
 - [x] final/partial transcript 후보 선택 구현
 - [x] README 최신 성능 개선 상태 정리
+- [x] 브라우저 정량 평가 패널과 CER/CSV/JSON export 구현
+- [x] 브라우저 실험 설정 패널과 URL/localStorage 튜닝 구현
+- [x] DSP on/off A/B와 thread/profile 설정 구현
+- [x] modified beam 초기화 진단과 hotword 후보 설정 구현
+- [x] AudioWorklet 입력 파이프라인 선택 구현
+- [x] partial latency, keyword recall, slide command 지표와 툴팁 구현
 
 ## 완료 기록
 
@@ -67,3 +73,5 @@
 | 전체 발화 final 디코딩 | `feat: 온디바이스 전체 발화 디코딩 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready/fallback 확인 |
 | transcript 후보 선택 | `feat: 온디바이스 transcript 후보 선택 구현` | `npm run verify`, JS 문법 검사와 브라우저 recognizer ready/fallback 확인 |
 | README 성능 개선 상태 정리 | `docs: 온디바이스 STT 성능 개선 상태를 정리` | 문서 변경 사항 확인 |
+| 정량 평가/튜닝 패널 | 이번 변경 | `npm run verify`, v15 patch self-test 통과 |
+| 평가 지표 툴팁 확장 | 이번 변경 | `npm run verify`, JS parser check 통과 |
